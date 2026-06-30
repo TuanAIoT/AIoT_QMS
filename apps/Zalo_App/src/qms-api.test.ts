@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as mockUserModule from './mock-user';
 import { createQmsApiClient } from './qms-api';
 
 function mockJsonResponse(body: unknown, status = 200): Response {
@@ -15,6 +16,28 @@ describe('qms-api', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('adds the mock user header for development requests', async () => {
+    const fetchMock = vi.fn(async () =>
+      mockJsonResponse({
+        ok: true,
+        data: [],
+      }),
+    );
+    vi.spyOn(mockUserModule, 'getMockUserId').mockReturnValue('mock-user-test');
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createQmsApiClient('http://127.0.0.1:3003');
+    await api.getLocations();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const requestInit = ((fetchMock.mock.calls as unknown) as Array<readonly [string, RequestInit | undefined]>)[0]?.[1];
+    expect(requestInit).toMatchObject({
+      headers: {
+        'X-QMS-Mock-User-Id': 'mock-user-test',
+      },
+    });
   });
 
   it('parses the wrapped locations response shape', async () => {
@@ -105,5 +128,47 @@ describe('qms-api', () => {
       { serviceId: 'svc-justice-1', areaId: 'area-justice', locationId: 'loc-cumta' },
     ]);
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('areaId=area-justice');
+  });
+
+  it('parses bookingTime and mockUserId from booking responses', async () => {
+    const fetchMock = vi.fn(async () =>
+      mockJsonResponse({
+        ok: true,
+        data: {
+          ticketId: 'ticket-demo-001',
+          ticketNumber: '0001',
+          locationId: 'loc-cumta',
+          locationName: 'TRUNG TÂM PHỤC VỤ HÀNH CHÍNH CÔNG XÃ CƯ MTA',
+          areaId: 'area-justice',
+          areaName: 'Tư pháp, hộ tịch',
+          serviceId: 'svc-justice-1',
+          serviceName: 'Khai sinh, khai tử',
+          fullName: 'Nguyễn Văn A',
+          bookingDate: '2026-06-30',
+          bookingTime: '09:30',
+          status: 'WAITING',
+          createdAt: '2026-06-30T01:00:00.000Z',
+          updatedAt: '2026-06-30T01:00:00.000Z',
+          checkInExpiresAt: '2026-06-30T01:45:00.000Z',
+          qrPayload: '{"ticketId":"ticket-demo-001"}',
+          canCancel: true,
+          mockUserId: 'mock-user-test',
+        },
+      }, 201),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createQmsApiClient('http://127.0.0.1:3003');
+    const booking = await api.createBooking({
+      locationId: 'loc-cumta',
+      areaId: 'area-justice',
+      serviceId: 'svc-justice-1',
+      fullName: 'Nguyễn Văn A',
+      bookingDate: '2026-06-30',
+      bookingTime: '09:30',
+    });
+
+    expect(booking.bookingTime).toBe('09:30');
+    expect(booking.mockUserId).toBe('mock-user-test');
   });
 });

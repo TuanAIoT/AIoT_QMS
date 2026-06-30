@@ -71,6 +71,26 @@ function formatDateTime(value: string): string {
     : new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
 }
 
+function formatBookingSlot(bookingDate: string, bookingTime: string): string {
+  return `${bookingDate} ${bookingTime}`;
+}
+
+function getMinBookingTime(bookingDate: string): string | undefined {
+  if (bookingDate !== toLocalDateValue(new Date())) {
+    return undefined;
+  }
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+function isBookingTimeValid(bookingDate: string, bookingTime: string): boolean {
+  if (!hasText(bookingTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
+    return false;
+  }
+  const minBookingTime = getMinBookingTime(bookingDate);
+  return minBookingTime === undefined || bookingTime >= minBookingTime;
+}
+
 function toLocalDateValue(date: Date): string {
   return [
     String(date.getFullYear()),
@@ -101,6 +121,13 @@ function mapApiError(error: unknown, retryTarget: RetryTarget): UiError {
     }
     if (error.kind === 'HTTP_ERROR' && error.status === 401) {
       return { code: 'AUTH_FAILED', message: error.message, retryTarget };
+    }
+    if (error.kind === 'HTTP_ERROR' && error.serverCode === 'ACTIVE_BOOKING_EXISTS') {
+      return {
+        code: 'NETWORK_ERROR',
+        message: 'Bạn đã có số đang hoạt động tại đơn vị này. Vui lòng hủy số cũ trước khi đặt số mới.',
+        retryTarget,
+      };
     }
     if (error.kind === 'INVALID_RESPONSE') {
       return { code: 'SCHEMA_ERROR', message: 'Dữ liệu từ máy chủ thử nghiệm không đúng định dạng.', retryTarget };
@@ -250,13 +277,16 @@ function BookingScreen({
   location,
   areas,
   services,
+  activeBooking,
   selectedAreaId,
   selectedServiceId,
   fullName,
   bookingDate,
+  bookingTime,
   loadingArea,
   loadingService,
   submitting,
+  cancellingBooking,
   areaError,
   serviceError,
   onBack,
@@ -264,19 +294,24 @@ function BookingScreen({
   onSelectService,
   onFullNameChange,
   onBookingDateChange,
+  onBookingTimeChange,
+  onCancelActiveBooking,
   onSubmit,
   onRetry,
 }: {
   readonly location: LocationModel;
   readonly areas: readonly AreaModel[];
   readonly services: readonly ServiceModel[];
+  readonly activeBooking: QmsTicketDto | null;
   readonly selectedAreaId: string;
   readonly selectedServiceId: string;
   readonly fullName: string;
   readonly bookingDate: string;
+  readonly bookingTime: string;
   readonly loadingArea: boolean;
   readonly loadingService: boolean;
   readonly submitting: boolean;
+  readonly cancellingBooking: boolean;
   readonly areaError: UiError | null;
   readonly serviceError: UiError | null;
   readonly onBack: () => void;
@@ -284,10 +319,14 @@ function BookingScreen({
   readonly onSelectService: (serviceId: string) => void;
   readonly onFullNameChange: (value: string) => void;
   readonly onBookingDateChange: (value: string) => void;
+  readonly onBookingTimeChange: (value: string) => void;
+  readonly onCancelActiveBooking: () => void;
   readonly onSubmit: () => void;
   readonly onRetry: () => void;
 }) {
   const today = new Date();
+  const minBookingTime = getMinBookingTime(bookingDate);
+  const bookingTimeValid = isBookingTimeValid(bookingDate, bookingTime);
   const dateChoices = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today);
     date.setDate(today.getDate() + index);
@@ -371,9 +410,27 @@ function BookingScreen({
         <SectionTitle title="Thông tin người đăng ký" />
         <label htmlFor="full-name">Họ và tên</label>
         <input id="full-name" value={fullName} onChange={(event) => onFullNameChange(event.target.value)} placeholder="Nhập họ và tên" />
+        <label htmlFor="booking-time">Giờ đặt số</label>
+        <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} onChange={(event) => onBookingTimeChange(event.target.value)} />
+        {!hasText(bookingTime) || bookingTimeValid ? null : <p className="field-hint error-text">Vui lòng chọn giờ hiện tại hoặc muộn hơn cho ngày hôm nay.</p>}
       </section>
 
-      <button type="button" className="primary-button" onClick={onSubmit} disabled={submitting || !hasText(fullName) || !hasText(bookingDate) || !hasText(selectedAreaId) || !hasText(selectedServiceId)}>
+      {activeBooking === null ? null : (
+        <section className="section-block warning-card" role="status">
+          <strong>Bạn đã có số đang hoạt động tại đơn vị này. Vui lòng hủy số cũ trước khi đặt số mới.</strong>
+          <dl className="compact-ticket-grid">
+            <div><dt>Số phiếu</dt><dd>#{activeBooking.ticketNumber}</dd></div>
+            <div><dt>Dịch vụ</dt><dd>{activeBooking.serviceName}</dd></div>
+            <div><dt>Ngày giờ</dt><dd>{formatBookingSlot(activeBooking.bookingDate, activeBooking.bookingTime)}</dd></div>
+            <div><dt>Trạng thái</dt><dd>{activeBooking.status}</dd></div>
+          </dl>
+          <button type="button" className="danger-button" onClick={onCancelActiveBooking} disabled={cancellingBooking || !activeBooking.canCancel}>
+            {cancellingBooking ? 'Đang hủy...' : 'Hủy số hiện tại'}
+          </button>
+        </section>
+      )}
+
+      <button type="button" className="primary-button" onClick={onSubmit} disabled={submitting || activeBooking !== null || !hasText(fullName) || !hasText(bookingDate) || !bookingTimeValid || !hasText(selectedAreaId) || !hasText(selectedServiceId)}>
         {submitting ? 'Đang đặt số...' : 'Xác nhận đặt số'}
       </button>
     </section>
@@ -426,7 +483,7 @@ export function BookingDetailScreen({
           <div><dt>Đơn vị</dt><dd>{booking.locationName}</dd></div>
           <div><dt>Lĩnh vực</dt><dd>{booking.areaName}</dd></div>
           <div><dt>Dịch vụ</dt><dd>{booking.serviceName}</dd></div>
-          <div><dt>Ngày đăng ký</dt><dd>{booking.bookingDate}</dd></div>
+          <div><dt>Ngày đăng ký</dt><dd>{formatBookingSlot(booking.bookingDate, booking.bookingTime)}</dd></div>
           <div><dt>Thời gian tạo</dt><dd>{formatDateTime(booking.createdAt)}</dd></div>
           <div><dt>Trạng thái</dt><dd>{booking.status}</dd></div>
         </dl>
@@ -480,7 +537,7 @@ function HistoryScreen({
             <div><dt>Đơn vị</dt><dd>{currentBooking.locationName}</dd></div>
             <div><dt>Lĩnh vực</dt><dd>{currentBooking.areaName}</dd></div>
             <div><dt>Dịch vụ</dt><dd>{currentBooking.serviceName}</dd></div>
-            <div><dt>Ngày đặt</dt><dd>{currentBooking.bookingDate}</dd></div>
+            <div><dt>Ngày đặt</dt><dd>{formatBookingSlot(currentBooking.bookingDate, currentBooking.bookingTime)}</dd></div>
             <div><dt>Trạng thái</dt><dd>{currentBooking.status}</dd></div>
           </dl>
           <button type="button" className="secondary-button" onClick={onViewCurrent}>Xem chi tiết / QR</button>
@@ -495,7 +552,7 @@ function HistoryScreen({
               <div><dt>Đơn vị</dt><dd>{ticket.locationName}</dd></div>
               <div><dt>Lĩnh vực</dt><dd>{ticket.areaName}</dd></div>
               <div><dt>Dịch vụ</dt><dd>{ticket.serviceName}</dd></div>
-              <div><dt>Ngày đặt</dt><dd>{ticket.bookingDate}</dd></div>
+              <div><dt>Ngày đặt</dt><dd>{formatBookingSlot(ticket.bookingDate, ticket.bookingTime)}</dd></div>
               <div><dt>Trạng thái</dt><dd>{ticket.status}</dd></div>
             </dl>
           </article>
@@ -596,6 +653,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [areas, setAreas] = useState<readonly AreaModel[]>([]);
   const [services, setServices] = useState<readonly ServiceModel[]>([]);
   const [currentBooking, setCurrentBooking] = useState<QmsTicketDto | null>(null);
+  const [locationActiveBooking, setLocationActiveBooking] = useState<QmsTicketDto | null>(null);
   const [bookingHistory, setBookingHistory] = useState<readonly QmsTicketDto[]>([]);
   const [queueStatus, setQueueStatus] = useState<QmsQueueStatusDto | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<LocationModel | null>(null);
@@ -603,6 +661,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [fullName, setFullName] = useState('');
   const [bookingDate, setBookingDate] = useState(() => toLocalDateValue(new Date()));
+  const [bookingTime, setBookingTime] = useState('');
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -629,16 +688,38 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
   }, [api]);
 
+  const loadActiveBookingForLocation = useCallback(async (locationId: string, signal?: AbortSignal) => {
+    if (!hasText(locationId)) {
+      setLocationActiveBooking(null);
+      return null;
+    }
+    try {
+      const activeBooking = await api.getCurrentBooking(locationId, signal);
+      setLocationActiveBooking(activeBooking);
+      if (activeBooking !== null) {
+        setCurrentBooking(activeBooking);
+      }
+      return activeBooking;
+    } catch (caught) {
+      setLocationActiveBooking(null);
+      throw caught;
+    }
+  }, [api]);
+
   const loadAreas = useCallback(async (location: LocationModel) => {
     setLoading('areas');
     setError(null);
     setSelectedLocation(location);
     setSelectedAreaId('');
     setSelectedServiceId('');
+    setLocationActiveBooking(null);
     setAreas([]);
     setServices([]);
     try {
-      const loadedAreas = await api.getAreas(location.id, requestController.current?.signal);
+      const [loadedAreas] = await Promise.all([
+        api.getAreas(location.id, requestController.current?.signal),
+        loadActiveBookingForLocation(location.id, requestController.current?.signal),
+      ]);
       setAreas(loadedAreas.map(mapArea));
       return loadedAreas;
     } catch (caught) {
@@ -647,7 +728,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     } finally {
       setLoading(null);
     }
-  }, [api]);
+  }, [api, loadActiveBookingForLocation]);
 
   const loadServices = useCallback(async (areaId: string) => {
     setSelectedAreaId(areaId);
@@ -836,7 +917,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   });
 
   const createBooking = useCallback(async () => {
-    if (bookingInFlight.current || selectedLocation === null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate)) {
+    if (bookingInFlight.current || selectedLocation === null || locationActiveBooking !== null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate) || !hasText(bookingTime)) {
       return;
     }
     bookingInFlight.current = true;
@@ -849,8 +930,10 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         serviceId: selectedServiceId,
         fullName: fullName.trim(),
         bookingDate,
+        bookingTime,
       }, requestController.current?.signal);
       setCurrentBooking(booking);
+      setLocationActiveBooking(booking);
       setBookingHistory((current) => [booking, ...current.filter((item) => item.ticketId !== booking.ticketId)]);
       navigate('current-booking');
     } catch (caught) {
@@ -859,7 +942,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       bookingInFlight.current = false;
       setLoading(null);
     }
-  }, [api, bookingDate, fullName, navigate, selectedAreaId, selectedLocation, selectedServiceId]);
+  }, [api, bookingDate, bookingTime, fullName, locationActiveBooking, navigate, selectedAreaId, selectedLocation, selectedServiceId]);
 
   const cancelCurrentBooking = useCallback(async () => {
     if (bookingInFlight.current || currentBooking === null || !currentBooking.canCancel) {
@@ -882,6 +965,31 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       setLoading(null);
     }
   }, [api, currentBooking]);
+
+  const cancelLocationActiveBooking = useCallback(async () => {
+    if (bookingInFlight.current || locationActiveBooking === null || !locationActiveBooking.canCancel) {
+      return;
+    }
+    if (!window.confirm('Bạn có chắc muốn hủy lượt này?')) {
+      return;
+    }
+    bookingInFlight.current = true;
+    setLoading('booking-detail');
+    setError(null);
+    try {
+      const cancelled = await api.cancelTicket(locationActiveBooking.ticketId, requestController.current?.signal);
+      setLocationActiveBooking(null);
+      if (currentBooking?.ticketId === cancelled.ticketId) {
+        setCurrentBooking(cancelled);
+      }
+      setBookingHistory((current) => [cancelled, ...current.filter((item) => item.ticketId !== cancelled.ticketId)]);
+    } catch (caught) {
+      setError(mapApiError(caught, 'booking'));
+    } finally {
+      bookingInFlight.current = false;
+      setLoading(null);
+    }
+  }, [api, currentBooking, locationActiveBooking]);
 
   const retry = useCallback(() => {
     if (error === null) {
@@ -945,7 +1053,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
             setQueueSyncMessage(null);
             void Promise.all(locations.map(async (location) => api.getCurrentBooking(location.id, requestController.current?.signal)))
               .then((bookings) => {
-                const active = currentBooking ?? bookings.find((booking) => booking !== null) ?? null;
+                const active = (currentBooking !== null && ['WAITING', 'CALLED', 'SERVING'].includes(currentBooking.status) ? currentBooking : null) ?? bookings.find((booking) => booking !== null) ?? null;
                 setCurrentBooking(active);
                 const activeLocation = active === null ? null : locations.find((item) => item.id === active.locationId) ?? null;
                 setSelectedLocation(activeLocation);
@@ -976,13 +1084,16 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           location={selectedLocation}
           areas={areas}
           services={services}
+          activeBooking={locationActiveBooking}
           selectedAreaId={selectedAreaId}
           selectedServiceId={selectedServiceId}
           fullName={fullName}
           bookingDate={bookingDate}
+          bookingTime={bookingTime}
           loadingArea={loading === 'areas'}
           loadingService={loading === 'services'}
           submitting={loading === 'booking'}
+          cancellingBooking={loading === 'booking-detail'}
           areaError={error?.retryTarget === 'areas' ? error : null}
           serviceError={error?.retryTarget === 'services' ? error : null}
           onBack={() => setScreen('locations')}
@@ -990,6 +1101,8 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onSelectService={(serviceId) => setSelectedServiceId(serviceId)}
           onFullNameChange={setFullName}
           onBookingDateChange={setBookingDate}
+          onBookingTimeChange={setBookingTime}
+          onCancelActiveBooking={() => void cancelLocationActiveBooking()}
           onSubmit={() => void createBooking()}
           onRetry={retry}
         />

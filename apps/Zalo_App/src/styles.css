@@ -52,6 +52,15 @@ select {
   background: #ffffff;
 }
 
+.field-hint {
+  margin: 8px 2px 0;
+  font-size: 0.9rem;
+}
+
+.error-text {
+  color: #b42318;
+}
+
 .app-shell {
   width: min(100%, 560px);
   min-height: 100vh;
@@ -450,6 +459,41 @@ select {
 .empty-inline {
   margin: 4px 0;
   color: #5d6c82;
+}
+
+.warning-card {
+  border: 1px solid #ffd9b8;
+  background: #fff7ed;
+}
+
+.warning-card strong {
+  display: block;
+  color: #9a3412;
+  line-height: 1.5;
+}
+
+.compact-ticket-grid {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.compact-ticket-grid div {
+  display: grid;
+  grid-template-columns: minmax(88px, auto) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.compact-ticket-grid dt {
+  color: #9a3412;
+}
+
+.compact-ticket-grid dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .area-card {

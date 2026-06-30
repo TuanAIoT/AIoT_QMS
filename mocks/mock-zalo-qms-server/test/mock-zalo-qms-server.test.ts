@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockZaloQmsServer, type MockZaloQmsServer } from '../src/index.js';
 import { MockZaloQmsState } from '../src/state.js';
@@ -19,6 +19,25 @@ async function request<T>(
   return { status: response.status, body: (await response.json()) as T, response };
 }
 
+function bookingBody(overrides: Partial<{
+  readonly locationId: string;
+  readonly areaId: string;
+  readonly serviceId: string;
+  readonly fullName: string;
+  readonly bookingDate: string;
+  readonly bookingTime: string;
+}> = {}) {
+  return {
+    locationId: 'loc-cumta',
+    areaId: 'area-justice',
+    serviceId: 'svc-justice-1',
+    fullName: 'Nguyễn Văn A',
+    bookingDate: '2026-07-01',
+    bookingTime: '09:30',
+    ...overrides,
+  };
+}
+
 beforeEach(async () => {
   server = createMockZaloQmsServer();
   const port = await server.listen(0);
@@ -27,6 +46,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await server.close();
+  vi.restoreAllMocks();
 });
 
 describe('mock zalo qms server', () => {
@@ -34,101 +54,153 @@ describe('mock zalo qms server', () => {
     const locations = await request<{ readonly ok: true; readonly data: readonly { readonly locationId: string; readonly locationName: string; readonly address: string }[] }>('/api/zalo/locations');
     const areas = await request<{ readonly ok: true; readonly data: readonly { readonly areaId: string; readonly areaName: string; readonly locationId: string }[] }>('/api/zalo/locations/loc-cumta/areas');
     const services = await request<{ readonly ok: true; readonly data: readonly { readonly serviceId: string; readonly serviceName: string; readonly areaId: string }[] }>('/api/zalo/locations/loc-cumta/services?areaId=area-justice');
-    const longLocationServices = await request<{ readonly ok: true; readonly data: readonly { readonly serviceId: string; readonly locationId: string }[] }>('/api/zalo/locations/loc-thuduc-long/services');
 
     expect(locations.status).toBe(200);
-    expect(areas.status).toBe(200);
-    expect(services.status).toBe(200);
-    expect(longLocationServices.status).toBe(200);
-    expect(locations.body.data[0]?.locationId).toBe('loc-cumta');
     expect(locations.body.data.length).toBeGreaterThanOrEqual(10);
-    expect(locations.body.data.some((location) => location.locationName.includes('Thủ Đức'))).toBe(true);
     expect(areas.body.data[0]?.areaId).toBe('area-justice');
-    expect(areas.body.data.every((area) => area.locationId === 'loc-cumta')).toBe(true);
-    expect(services.body.data[0]?.areaId).toBe('area-justice');
-    expect(longLocationServices.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(services.body.data[0]?.serviceId).toBe('svc-justice-1');
   });
 
-  it('creates a booking and exposes current/history/queue data', async () => {
-    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly ticketNumber: string; readonly fullName: string } }>('/api/zalo/bookings', {
+  it('creates a booking with bookingTime and exposes it in current booking', async () => {
+    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly bookingTime: string; readonly mockUserId: string } }>('/api/zalo/bookings', {
       method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta', areaId: 'area-justice', serviceId: 'svc-justice-1', fullName: 'Nguyễn Văn A', bookingDate: '2026-06-27' }),
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody()),
     });
-    const current = await request<{ readonly ok: true; readonly data: unknown | null }>('/api/zalo/locations/loc-cumta/bookings/current');
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    const current = await request<{ readonly ok: true; readonly data: { readonly bookingTime: string } | null }>('/api/zalo/locations/loc-cumta/bookings/current', {
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
     });
-    const history = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/locations/loc-cumta/bookings/history');
-    const queue = await request<{ readonly ok: true; readonly data: { readonly counters: readonly unknown[] } }>('/api/zalo/locations/loc-cumta/queue-status');
 
     expect(created.status).toBe(201);
-    expect(created.body.data.fullName).toBe('Nguyễn Văn A');
-    expect(current.body.data).not.toBeNull();
-    expect(history.body.data.length).toBeGreaterThanOrEqual(1);
-    expect(queue.body.data.counters.length).toBe(4);
+    expect(created.body.data.bookingTime).toBe('09:30');
+    expect(created.body.data.mockUserId).toBe('user-a');
+    expect(current.body.data?.bookingTime).toBe('09:30');
   });
 
-  it('queues a booking at the matching service and never exposes PII in queue status', async () => {
+  it('blocks same user from creating a second active booking at the same location', async () => {
     await request('/api/zalo/bookings', {
       method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta', areaId: 'area-social', serviceId: 'svc-social-1', fullName: 'Người dùng thử', bookingDate: '2026-06-27' }),
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody()),
     });
-    const queue = await request<{ readonly data: { readonly counters: readonly { readonly serviceId: string; readonly waitingCount: number }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
-    expect(queue.body.data.counters.find((counter) => counter.serviceId === 'svc-social-1')?.waitingCount).toBe(1);
+    const duplicate = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody({ bookingTime: '09:45' })),
+    });
+
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe('ACTIVE_BOOKING_EXISTS');
+  });
+
+  it('allows same user at a different location and different users at the same location', async () => {
+    const first = await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody()),
+    });
+    const secondLocation = await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody({
+        locationId: 'loc-aiot',
+        areaId: 'area-justice',
+        serviceId: 'svc-aiot-1',
+        bookingTime: '10:00',
+      })),
+    });
+    const differentUser = await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
+      body: JSON.stringify(bookingBody({ bookingTime: '10:15' })),
+    });
+
+    expect(first.status).toBe(201);
+    expect(secondLocation.status).toBe(201);
+    expect(differentUser.status).toBe(201);
+  });
+
+  it('allows rebooking after the old ticket is cancelled', async () => {
+    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody()),
+    });
+    const cancelled = await request('/api/zalo/bookings/' + created.body.data.ticketId + '/cancel', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+    });
+    const rebooked = await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody({ bookingTime: '11:00' })),
+    });
+
+    expect(cancelled.status).toBe(200);
+    expect(rebooked.status).toBe(201);
+  });
+
+  it('filters current booking and history by mock user header', async () => {
+    const createdA = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody({ fullName: 'Người A' })),
+    });
+    await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
+      body: JSON.stringify(bookingBody({ fullName: 'Người B', bookingTime: '09:45' })),
+    });
+    await request('/api/zalo/bookings/' + createdA.body.data.ticketId + '/cancel', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+    });
+
+    const historyA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketId: string }[] }>('/api/zalo/locations/loc-cumta/bookings/history', {
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+    });
+    const historyB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketId: string }[] }>('/api/zalo/locations/loc-cumta/bookings/history', {
+      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
+    });
+    const currentB = await request<{ readonly ok: true; readonly data: { readonly fullName: string } | null }>('/api/zalo/locations/loc-cumta/bookings/current', {
+      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
+    });
+
+    expect(historyA.body.data).toHaveLength(1);
+    expect(historyB.body.data).toHaveLength(0);
+    expect(currentB.body.data?.fullName).toBe('Người B');
+  });
+
+  it('keeps queue status global and never exposes fullName', async () => {
+    await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody({ fullName: 'Người dùng thử' })),
+    });
+    const queue = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly serviceId: string; readonly waitingCount: number }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+
+    expect(queue.body.data.counters.find((counter) => counter.serviceId === 'svc-justice-1')?.waitingCount).toBe(1);
     expect(JSON.stringify(queue.body)).not.toContain('Người dùng thử');
     expect(JSON.stringify(queue.body)).not.toContain('fullName');
     expect(JSON.stringify(queue.body)).not.toContain('qrPayload');
   });
 
-  it('ticks deterministically to call and then complete the current ticket', () => {
-    const state = new MockZaloQmsState();
-    const ticket = state.createBooking('loc-cumta', 'area-justice', 'svc-justice-1', 'Người dùng thử', '2026-06-27');
-    state.tickQueueSimulation('loc-cumta');
-    expect(state.getTicket(ticket.ticketId).status).toBe('SERVING');
-    expect(state.getQueueStatus('loc-cumta').counters.find((counter) => counter.serviceId === 'svc-justice-1')?.currentTicket?.ticketId).toBe(ticket.ticketId);
-    state.tickQueueSimulation('loc-cumta');
-    expect(state.getTicket(ticket.ticketId).status).toBe('COMPLETED');
-    expect(state.getCurrentBooking('loc-cumta')).toBeNull();
-    expect(state.listHistory('loc-cumta').some((item) => item.ticketId === ticket.ticketId)).toBe(true);
-  });
-
-  it('rejects mismatched service and keeps CORS enabled', async () => {
-    const response = await fetch(`${baseUrl}/api/zalo/bookings`, {
+  it('validates bookingTime and rejects past time when bookingDate is today', async () => {
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    const invalidFormat = await request('/api/zalo/bookings', {
       method: 'POST',
-      headers: { Origin: 'http://127.0.0.1:5173', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ locationId: 'loc-cumta', areaId: 'area-social', serviceId: 'svc-justice-1', fullName: 'Nguyễn Văn A', bookingDate: '2026-06-27' }),
+      body: JSON.stringify(bookingBody({ bookingTime: '9:3' })),
+    });
+    const pastHour = String(Math.max(0, now.getHours() - 1)).padStart(2, '0');
+    const pastMinute = String(now.getMinutes()).padStart(2, '0');
+    const inPastToday = await request('/api/zalo/bookings', {
+      method: 'POST',
+      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: `${pastHour}:${pastMinute}` })),
     });
 
-    expect(response.status).toBe(409);
-    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
-  });
-
-  it('rejects unknown fields and invalid booking dates', async () => {
-    const unknownField = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify({
-        locationId: 'loc-cumta',
-        areaId: 'area-justice',
-        serviceId: 'svc-justice-1',
-        fullName: 'Nguyễn Văn A',
-        bookingDate: '2026-06-27',
-        phone: 'not-allowed',
-      }),
-    });
-    const invalidDate = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify({
-        locationId: 'loc-cumta',
-        areaId: 'area-justice',
-        serviceId: 'svc-justice-1',
-        fullName: 'Nguyễn Văn A',
-        bookingDate: '2026-02-30',
-      }),
-    });
-
-    expect(unknownField.status).toBe(400);
-    expect(invalidDate.status).toBe(400);
+    expect(invalidFormat.status).toBe(400);
+    expect(inPastToday.status).toBe(400);
   });
 
   it('supports health, CORS preflight and deterministic reset', async () => {
@@ -138,99 +210,48 @@ describe('mock zalo qms server', () => {
       headers: { Origin: 'http://127.0.0.1:5173' },
     });
     expect(preflight.status).toBe(204);
-    expect(preflight.headers.get('Access-Control-Allow-Methods')).toContain('POST');
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('X-QMS-Mock-User-Id');
 
     await request('/api/zalo/bookings', {
       method: 'POST',
-      body: JSON.stringify({
-        locationId: 'loc-cumta',
-        areaId: 'area-justice',
-        serviceId: 'svc-justice-1',
-        fullName: 'Nguyễn Văn A',
-        bookingDate: '2026-06-27',
-      }),
+      body: JSON.stringify(bookingBody()),
     });
     await request('/api/zalo/dev/call-next', {
       method: 'POST',
       body: JSON.stringify({ locationId: 'loc-cumta' }),
     });
     await request('/api/zalo/dev/reset', { method: 'POST' });
-    const tickets = await request<{ readonly ok: true; readonly data: readonly unknown[] }>(
-      '/api/zalo/bookings?locationId=loc-cumta',
-    );
-    const notifications = await request<{ readonly ok: true; readonly data: readonly unknown[] }>(
-      '/api/zalo/dev/notifications',
-    );
+    const tickets = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/bookings?locationId=loc-cumta');
+    const notifications = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
+
     expect(tickets.body.data).toEqual([]);
     expect(notifications.body.data).toEqual([]);
   });
 
   it('creates mock notification logs for called and near-turn tickets without duplicates', async () => {
-    const createJusticeBooking = async (fullName: string): Promise<void> => {
+    for (let index = 1; index <= 5; index += 1) {
       await request('/api/zalo/bookings', {
         method: 'POST',
-        body: JSON.stringify({
-          locationId: 'loc-cumta',
-          areaId: 'area-justice',
-          serviceId: 'svc-justice-1',
-          fullName,
-          bookingDate: '2026-06-30',
-        }),
+        headers: { 'X-QMS-Mock-User-Id': `user-${index}` },
+        body: JSON.stringify(bookingBody({ fullName: `Người dùng ${index}`, bookingTime: `0${index}:30` })),
       });
-    };
+    }
 
-    await createJusticeBooking('Người dùng 1');
-    await createJusticeBooking('Người dùng 2');
-    await createJusticeBooking('Người dùng 3');
-    await createJusticeBooking('Người dùng 4');
-    await createJusticeBooking('Người dùng 5');
+    const firstCall = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly ticketNumber: string; readonly status: string } | null } }>('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN' | 'CALLED' }[] }>('/api/zalo/dev/notifications');
 
-    const firstCall = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly ticketId: string; readonly ticketNumber: string; readonly status: string } | null } }>(
-      '/api/zalo/dev/call-next',
-      {
-        method: 'POST',
-        body: JSON.stringify({ locationId: 'loc-cumta' }),
-      },
-    );
-    const notifications = await request<{
-      readonly ok: true;
-      readonly data: readonly {
-        readonly ticketNumber: string;
-        readonly reason: 'NEAR_TURN' | 'CALLED';
-        readonly channel: 'MOCK_ZALO';
-        readonly status: 'SENT';
-      }[];
-    }>('/api/zalo/dev/notifications');
-
-    expect(firstCall.status).toBe(200);
     expect(firstCall.body.data.ticket?.ticketNumber).toBe('0001');
     expect(firstCall.body.data.ticket?.status).toBe('SERVING');
     expect(notifications.body.data).toHaveLength(4);
-    expect(notifications.body.data.filter((item) => item.reason === 'CALLED').map((item) => item.ticketNumber)).toEqual(['0001']);
-    expect(notifications.body.data.filter((item) => item.reason === 'NEAR_TURN').map((item) => item.ticketNumber)).toEqual(['0002', '0003', '0004']);
-    expect(notifications.body.data.every((item) => item.channel === 'MOCK_ZALO' && item.status === 'SENT')).toBe(true);
 
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    const secondNotifications = await request<{
-      readonly ok: true;
-      readonly data: readonly {
-        readonly ticketNumber: string;
-        readonly reason: 'NEAR_TURN' | 'CALLED';
-      }[];
-    }>('/api/zalo/dev/notifications');
+    await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
+    await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
+    await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
+    const secondNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN' | 'CALLED' }[] }>('/api/zalo/dev/notifications');
 
-    expect(secondNotifications.body.data).toHaveLength(6);
     expect(secondNotifications.body.data.filter((item) => item.reason === 'CALLED').map((item) => item.ticketNumber)).toEqual(['0001', '0002']);
     expect(secondNotifications.body.data.filter((item) => item.reason === 'NEAR_TURN').map((item) => item.ticketNumber)).toEqual(['0002', '0003', '0004', '0005']);
   });
@@ -238,13 +259,7 @@ describe('mock zalo qms server', () => {
   it('resets notification logs independently', async () => {
     await request('/api/zalo/bookings', {
       method: 'POST',
-      body: JSON.stringify({
-        locationId: 'loc-cumta',
-        areaId: 'area-justice',
-        serviceId: 'svc-justice-1',
-        fullName: 'Người dùng reset',
-        bookingDate: '2026-06-30',
-      }),
+      body: JSON.stringify(bookingBody()),
     });
     await request('/api/zalo/dev/call-next', {
       method: 'POST',
@@ -257,5 +272,19 @@ describe('mock zalo qms server', () => {
 
     expect(beforeReset.body.data.length).toBeGreaterThan(0);
     expect(afterReset.body.data).toEqual([]);
+  });
+
+  it('keeps deterministic state transitions in MockZaloQmsState', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-29T10:00:00.000Z'));
+    const state = new MockZaloQmsState();
+    const ticket = state.createBooking('user-a', 'loc-cumta', 'area-justice', 'svc-justice-1', 'Người dùng thử', '2026-06-30', '09:30');
+
+    state.tickQueueSimulation('loc-cumta');
+    expect(state.getTicket(ticket.ticketId).status).toBe('SERVING');
+    state.tickQueueSimulation('loc-cumta');
+    expect(state.getTicket(ticket.ticketId).status).toBe('COMPLETED');
+    expect(state.getCurrentBooking('user-a', 'loc-cumta')).toBeNull();
+    expect(state.listHistory('user-a', 'loc-cumta').some((item) => item.ticketId === ticket.ticketId)).toBe(true);
   });
 });

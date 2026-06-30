@@ -12,66 +12,18 @@ export const ZALO_QMS_LOCATIONS: readonly {
   readonly locationName: string;
   readonly address: string;
 }[] = [
-  {
-    locationId: 'loc-cumta',
-    locationName: 'TRUNG TÂM PHỤC VỤ HÀNH CHÍNH CÔNG XÃ CƯ MTA',
-    address: '01 Đường Mô Phỏng, Xã Cư Mta, Tỉnh Đắk Lắk',
-  },
-  {
-    locationId: 'loc-aiot',
-    locationName: 'AIoT Making Innovation',
-    address: 'Khu thử nghiệm AIoT, Thành phố Hồ Chí Minh',
-  },
-  {
-    locationId: 'loc-xuanphuong',
-    locationName: 'UBND Phường Xuân Phương',
-    address: 'Số 12 Phố Trịnh Văn Bô, Phường Xuân Phương, Hà Nội',
-  },
-  {
-    locationId: 'loc-namtuliem',
-    locationName: 'Trung tâm Hành chính công Quận Nam Từ Liêm',
-    address: 'Đường Nguyễn Cơ Thạch, Quận Nam Từ Liêm, Hà Nội',
-  },
-  {
-    locationId: 'loc-eaktur',
-    locationName: 'Bộ phận Một cửa Xã Ea Ktur',
-    address: 'Thôn 5, Xã Ea Ktur, Huyện Cư Kuin, Đắk Lắk',
-  },
-  {
-    locationId: 'loc-hanoi-center',
-    locationName: 'Trung tâm Phục vụ hành chính công Thành phố Hà Nội',
-    address: '258 Võ Chí Công, Tây Hồ, Hà Nội',
-  },
-  {
-    locationId: 'loc-tanlap',
-    locationName: 'UBND Xã Tân Lập',
-    address: 'Khu trung tâm xã Tân Lập, Huyện Đan Phượng, Hà Nội',
-  },
-  {
-    locationId: 'loc-donganh',
-    locationName: 'Phòng Tiếp nhận và Trả kết quả Huyện Đông Anh',
-    address: 'Tổ 3 Thị trấn Đông Anh, Huyện Đông Anh, Hà Nội',
-  },
-  {
-    locationId: 'loc-daklak-center',
-    locationName: 'Trung tâm Dịch vụ công Tỉnh Đắk Lắk',
-    address: '09 Nguyễn Tất Thành, Thành phố Buôn Ma Thuột, Đắk Lắk',
-  },
-  {
-    locationId: 'loc-hightech',
-    locationName: 'Điểm tiếp nhận hồ sơ Khu công nghệ cao',
-    address: 'Lô E2a, Khu công nghệ cao, Thành phố Thủ Đức, Thành phố Hồ Chí Minh',
-  },
-  {
-    locationId: 'loc-thuduc-long',
-    locationName: 'Trung tâm Hỗ trợ thủ tục hành chính và tiếp nhận hồ sơ liên thông Thành phố Thủ Đức',
-    address: '01 Đường Sáng Tạo, Phường Hiệp Phú, Thành phố Thủ Đức, Thành phố Hồ Chí Minh',
-  },
-  {
-    locationId: 'loc-baodai',
-    locationName: 'Điểm giao dịch hành chính lưu động Khu dân cư Bắc Đại lộ Thăng Long',
-    address: 'Lô B7 Đại lộ Thăng Long, Hoài Đức, Hà Nội',
-  },
+  { locationId: 'loc-cumta', locationName: 'TRUNG TÂM PHỤC VỤ HÀNH CHÍNH CÔNG XÃ CƯ MTA', address: '01 Đường Mô Phỏng, Xã Cư Mta, Tỉnh Đắk Lắk' },
+  { locationId: 'loc-aiot', locationName: 'AIoT Making Innovation', address: 'Khu thử nghiệm AIoT, Thành phố Hồ Chí Minh' },
+  { locationId: 'loc-xuanphuong', locationName: 'UBND Phường Xuân Phương', address: 'Số 12 Phố Trịnh Văn Bô, Phường Xuân Phương, Hà Nội' },
+  { locationId: 'loc-namtuliem', locationName: 'Trung tâm Hành chính công Quận Nam Từ Liêm', address: 'Đường Nguyễn Cơ Thạch, Quận Nam Từ Liêm, Hà Nội' },
+  { locationId: 'loc-eaktur', locationName: 'Bộ phận Một cửa Xã Ea Ktur', address: 'Thôn 5, Xã Ea Ktur, Huyện Cư Kuin, Đắk Lắk' },
+  { locationId: 'loc-hanoi-center', locationName: 'Trung tâm Phục vụ hành chính công Thành phố Hà Nội', address: '258 Võ Chí Công, Tây Hồ, Hà Nội' },
+  { locationId: 'loc-tanlap', locationName: 'UBND Xã Tân Lập', address: 'Khu trung tâm xã Tân Lập, Huyện Đan Phượng, Hà Nội' },
+  { locationId: 'loc-donganh', locationName: 'Phòng Tiếp nhận và Trả kết quả Huyện Đông Anh', address: 'Tổ 3 Thị trấn Đông Anh, Huyện Đông Anh, Hà Nội' },
+  { locationId: 'loc-daklak-center', locationName: 'Trung tâm Dịch vụ công Tỉnh Đắk Lắk', address: '09 Nguyễn Tất Thành, Thành phố Buôn Ma Thuột, Đắk Lắk' },
+  { locationId: 'loc-hightech', locationName: 'Điểm tiếp nhận hồ sơ Khu công nghệ cao', address: 'Lô E2a, Khu công nghệ cao, Thành phố Thủ Đức, Thành phố Hồ Chí Minh' },
+  { locationId: 'loc-thuduc-long', locationName: 'Trung tâm Hỗ trợ thủ tục hành chính và tiếp nhận hồ sơ liên thông Thành phố Thủ Đức', address: '01 Đường Sáng Tạo, Phường Hiệp Phú, Thành phố Thủ Đức, Thành phố Hồ Chí Minh' },
+  { locationId: 'loc-baodai', locationName: 'Điểm giao dịch hành chính lưu động Khu dân cư Bắc Đại lộ Thăng Long', address: 'Lô B7 Đại lộ Thăng Long, Hoài Đức, Hà Nội' },
 ];
 
 export const ZALO_QMS_SERVICES: readonly {
@@ -123,12 +75,14 @@ export interface ZaloQmsTicket {
   readonly serviceName: string;
   readonly fullName: string;
   readonly bookingDate: string;
+  readonly bookingTime: string;
   readonly status: ZaloQmsTicketStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly checkInExpiresAt: string;
   readonly qrPayload: string;
   readonly canCancel: boolean;
+  readonly mockUserId: string;
 }
 
 export interface ZaloQmsCounter {
@@ -194,6 +148,14 @@ function toIso(offsetMinutes = 0): string {
   return new Date(Date.now() + offsetMinutes * 60_000).toISOString();
 }
 
+function toLocalDateValue(date: Date): string {
+  return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function isActiveStatus(status: ZaloQmsTicketStatus): boolean {
+  return status === 'WAITING' || status === 'CALLED' || status === 'SERVING';
+}
+
 function serviceById(serviceId: string): ZaloQmsService {
   const service = ZALO_QMS_SERVICES.find((candidate) => candidate.serviceId === serviceId);
   if (service === undefined) {
@@ -216,6 +178,34 @@ function locationById(locationId: string): ZaloQmsLocation {
     throw new MockZaloQmsError(404, 'LOCATION_NOT_FOUND', 'Không tìm thấy địa điểm.');
   }
   return location;
+}
+
+function parseBookingDateTime(bookingDate: string, bookingTime: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingDate không hợp lệ.');
+  }
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingTime không hợp lệ.');
+  }
+  const [yearText, monthText, dayText] = bookingDate.split('-');
+  const [hourText, minuteText] = bookingTime.split(':');
+  const year = Number.parseInt(yearText ?? '', 10);
+  const month = Number.parseInt(monthText ?? '', 10);
+  const day = Number.parseInt(dayText ?? '', 10);
+  const hour = Number.parseInt(hourText ?? '', 10);
+  const minute = Number.parseInt(minuteText ?? '', 10);
+  const date = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute
+  ) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingDate hoặc bookingTime không hợp lệ.');
+  }
+  return date.getTime();
 }
 
 interface StoredCounter {
@@ -283,16 +273,40 @@ export class MockZaloQmsState {
     );
   }
 
-  createBooking(locationId: string, areaId: string, serviceId: string, fullName: string, bookingDate: string): ZaloQmsTicket {
+  createBooking(
+    mockUserId: string,
+    locationId: string,
+    areaId: string,
+    serviceId: string,
+    fullName: string,
+    bookingDate: string,
+    bookingTime: string,
+  ): ZaloQmsTicket {
     const location = locationById(locationId);
     const area = areaById(areaId);
     const service = serviceById(serviceId);
+    parseBookingDateTime(bookingDate, bookingTime);
+    if (bookingDate === toLocalDateValue(new Date())) {
+      const requestedAt = parseBookingDateTime(bookingDate, bookingTime);
+      if (requestedAt < Date.now()) {
+        throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Không thể đặt thời gian trong quá khứ cho ngày hôm nay.');
+      }
+    }
     if (service.locationId !== location.locationId || service.areaId !== area.areaId) {
       throw new MockZaloQmsError(409, 'SERVICE_MISMATCH', 'Dịch vụ không khớp với lĩnh vực hoặc đơn vị.');
+    }
+    const activeTicket = this.tickets.find((ticket) =>
+      ticket.mockUserId === mockUserId &&
+      ticket.locationId === location.locationId &&
+      isActiveStatus(ticket.status),
+    );
+    if (activeTicket !== undefined) {
+      throw new MockZaloQmsError(409, 'ACTIVE_BOOKING_EXISTS', 'Bạn đã có số đang hoạt động tại đơn vị này. Vui lòng hủy số cũ trước khi đặt số mới.');
     }
     const next = (this.counters.get(location.locationId) ?? 0) + 1;
     this.counters.set(location.locationId, next);
     const now = toIso();
+    const checkInExpiresAt = toIso(45);
     const ticketId = `ticket-${randomUUID()}`;
     const ticket: StoredTicket = {
       ticketId,
@@ -305,12 +319,14 @@ export class MockZaloQmsState {
       serviceName: service.serviceName,
       fullName,
       bookingDate,
+      bookingTime,
       status: 'WAITING',
       createdAt: now,
       updatedAt: now,
-      checkInExpiresAt: toIso(45),
-      qrPayload: JSON.stringify({ ticketId, locationId: location.locationId, issuedAt: now, expiresAt: toIso(45) }),
+      checkInExpiresAt,
+      qrPayload: JSON.stringify({ ticketId, locationId: location.locationId, bookingDate, bookingTime, issuedAt: now, expiresAt: checkInExpiresAt }),
       canCancel: true,
+      mockUserId,
     };
     this.tickets.push(ticket);
     return this.toPublicTicket(ticket);
@@ -330,8 +346,8 @@ export class MockZaloQmsState {
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
-  getCurrentBooking(locationId: string): ZaloQmsTicket | null {
-    const ticket = this.tickets.find((candidate) => candidate.locationId === locationId && candidate.status !== 'CANCELLED' && candidate.status !== 'COMPLETED' && candidate.status !== 'EXPIRED');
+  getCurrentBooking(mockUserId: string, locationId: string): ZaloQmsTicket | null {
+    const ticket = this.tickets.find((candidate) => candidate.mockUserId === mockUserId && candidate.locationId === locationId && isActiveStatus(candidate.status));
     return ticket === undefined ? null : this.toPublicTicket(ticket);
   }
 
@@ -343,10 +359,10 @@ export class MockZaloQmsState {
     return this.toPublicTicket(ticket);
   }
 
-  listHistory(locationId: string): readonly ZaloQmsTicket[] {
+  listHistory(mockUserId: string, locationId: string): readonly ZaloQmsTicket[] {
     locationById(locationId);
     return this.tickets
-      .filter((ticket) => ticket.locationId === locationId && ticket.status !== 'WAITING')
+      .filter((ticket) => ticket.mockUserId === mockUserId && ticket.locationId === locationId && !isActiveStatus(ticket.status))
       .map((ticket) => this.toPublicTicket(ticket))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
@@ -407,7 +423,9 @@ export class MockZaloQmsState {
       locationId === undefined ? true : counter.locationId === locationId,
     );
     for (const counter of counters) {
-      if (counter.status !== 'OPEN') continue;
+      if (counter.status !== 'OPEN') {
+        continue;
+      }
       if (counter.currentTicketId !== null) {
         const current = this.tickets.find((ticket) => ticket.ticketId === counter.currentTicketId);
         if (current !== undefined) {
@@ -517,12 +535,14 @@ export class MockZaloQmsState {
       serviceName: ticket.serviceName,
       fullName: ticket.fullName,
       bookingDate: ticket.bookingDate,
+      bookingTime: ticket.bookingTime,
       status: ticket.status,
       createdAt: ticket.createdAt,
       updatedAt: ticket.updatedAt,
       checkInExpiresAt: ticket.checkInExpiresAt,
       qrPayload: ticket.qrPayload,
       canCancel: ticket.canCancel,
+      mockUserId: ticket.mockUserId,
     };
   }
 }

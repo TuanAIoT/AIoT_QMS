@@ -1,3 +1,5 @@
+import { getMockUserId } from './mock-user';
+
 export interface QmsLocationDto {
   readonly locationId: string;
   readonly locationName: string;
@@ -33,12 +35,15 @@ export interface QmsTicketDto {
   readonly serviceName: string;
   readonly fullName: string;
   readonly bookingDate: string;
+  readonly bookingTime: string;
   readonly status: QmsTicketStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly checkInExpiresAt: string;
   readonly qrPayload: string;
   readonly canCancel: boolean;
+  readonly mockUserId?: string;
+  readonly userId?: string;
 }
 
 export interface QmsCounterDto {
@@ -85,6 +90,7 @@ export interface QmsCreateBookingRequest {
   readonly serviceId: string;
   readonly fullName: string;
   readonly bookingDate: string;
+  readonly bookingTime: string;
 }
 
 export interface QmsBookingApiClient {
@@ -94,7 +100,7 @@ export interface QmsBookingApiClient {
   createBooking(request: QmsCreateBookingRequest, signal?: AbortSignal): Promise<QmsTicketDto>;
   createTicket(
     request: Pick<QmsCreateBookingRequest, 'locationId' | 'serviceId'> &
-      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate'>>,
+      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate' | 'bookingTime'>>,
     signal?: AbortSignal,
   ): Promise<QmsTicketDto>;
   getCurrentBooking(locationId: string, signal?: AbortSignal): Promise<QmsTicketDto | null>;
@@ -135,6 +141,7 @@ interface RequestOptions {
   readonly body?: unknown;
   readonly signal?: AbortSignal | undefined;
   readonly query?: Readonly<Record<string, string | undefined>>;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -229,6 +236,7 @@ function parseTicket(value: unknown): QmsTicketDto {
     !hasText(value.serviceName) ||
     !hasText(value.fullName) ||
     !hasText(value.bookingDate) ||
+    !hasText(value.bookingTime) ||
     !hasText(value.createdAt) ||
     !hasText(value.updatedAt) ||
     !hasText(value.checkInExpiresAt) ||
@@ -248,12 +256,15 @@ function parseTicket(value: unknown): QmsTicketDto {
     serviceName: value.serviceName,
     fullName: value.fullName,
     bookingDate: value.bookingDate,
+    bookingTime: value.bookingTime,
     status: parseTicketStatus(value.status),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     checkInExpiresAt: value.checkInExpiresAt,
     qrPayload: value.qrPayload,
     canCancel: value.canCancel,
+    ...(hasText(value.mockUserId) ? { mockUserId: value.mockUserId } : {}),
+    ...(hasText(value.userId) ? { userId: value.userId } : {}),
   };
 }
 
@@ -389,7 +400,7 @@ export class HttpQmsApiClient implements QmsBookingApiClient {
 
   createTicket(
     request: Pick<QmsCreateBookingRequest, 'locationId' | 'serviceId'> &
-      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate'>>,
+      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate' | 'bookingTime'>>,
     signal?: AbortSignal,
   ): Promise<QmsTicketDto> {
     return this.createBooking(
@@ -399,6 +410,7 @@ export class HttpQmsApiClient implements QmsBookingApiClient {
         serviceId: request.serviceId,
         fullName: request.fullName ?? '',
         bookingDate: request.bookingDate ?? '',
+        bookingTime: request.bookingTime ?? '',
       },
       signal,
     );
@@ -518,11 +530,20 @@ export class HttpQmsApiClient implements QmsBookingApiClient {
       const requestInit: RequestInit = {
         method: options.method ?? 'GET',
         signal: controller.signal,
+        headers: {
+          // Development/mock only. Real backend should replace this with the actual Zalo user identity.
+          'X-QMS-Mock-User-Id': getMockUserId(),
+          ...(options.headers ?? {}),
+        },
         ...(options.body === undefined
           ? {}
           : {
               body: JSON.stringify(options.body),
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-QMS-Mock-User-Id': getMockUserId(),
+                ...(options.headers ?? {}),
+              },
             }),
       };
       const response = await this.fetchImplementation(url.toString(), requestInit);

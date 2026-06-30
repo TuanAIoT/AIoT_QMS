@@ -6,13 +6,10 @@ import { MockZaloQmsError, MockZaloQmsState } from './state.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const ALLOW_METHODS = 'GET, POST, OPTIONS';
-const ALLOW_HEADERS = 'Content-Type, Authorization, X-Request-ID';
+const ALLOW_HEADERS = 'Content-Type, Authorization, X-Request-ID, X-QMS-Mock-User-Id';
+const DEFAULT_MOCK_USER_ID = 'mock-user-default';
 
 export interface MockZaloQmsServerOptions {
-  /**
-   * Reserved for future stricter CORS policies.
-   * Development mock API currently allows all origins so Zalo WebView can call it.
-   */
   readonly corsOrigins?: readonly string[];
 }
 
@@ -75,9 +72,10 @@ function requireCreateBookingBody(value: unknown): {
   readonly serviceId: string;
   readonly fullName: string;
   readonly bookingDate: string;
+  readonly bookingTime: string;
 } {
-  if (!isRecord(value) || !exactKeys(value, ['areaId', 'bookingDate', 'fullName', 'locationId', 'serviceId'])) {
-    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Body chỉ được chứa locationId, areaId, serviceId, bookingDate và fullName.');
+  if (!isRecord(value) || !exactKeys(value, ['areaId', 'bookingDate', 'bookingTime', 'fullName', 'locationId', 'serviceId'])) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Body chỉ được chứa locationId, areaId, serviceId, bookingDate, bookingTime và fullName.');
   }
   if (typeof value.locationId !== 'string' || value.locationId.trim().length === 0) {
     throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'locationId không hợp lệ.');
@@ -98,12 +96,16 @@ function requireCreateBookingBody(value: unknown): {
   if (Number.isNaN(bookingDate.getTime()) || bookingDate.toISOString().slice(0, 10) !== value.bookingDate) {
     throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingDate không hợp lệ.');
   }
+  if (typeof value.bookingTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.bookingTime)) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingTime không hợp lệ.');
+  }
   return {
     locationId: value.locationId,
     areaId: value.areaId,
     serviceId: value.serviceId,
     fullName: value.fullName,
     bookingDate: value.bookingDate,
+    bookingTime: value.bookingTime,
   };
 }
 
@@ -142,10 +144,15 @@ function parseTicketId(raw: string): string {
   }
 }
 
+function getMockUserId(request: IncomingMessage): string {
+  const headerValue = request.headers['x-qms-mock-user-id'];
+  const rawValue = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  return typeof rawValue === 'string' && rawValue.trim().length > 0 ? rawValue.trim() : DEFAULT_MOCK_USER_ID;
+}
+
 class NativeMockZaloQmsServer implements MockZaloQmsServer {
   readonly state = new MockZaloQmsState();
   private readonly httpServer: Server;
-
 
   constructor(options: MockZaloQmsServerOptions = {}) {
     void options;
@@ -211,10 +218,7 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
 
       const servicesMatch = url.pathname.match(/^\/api\/zalo\/locations\/([^/]+)\/services$/);
       if (method === 'GET' && servicesMatch?.[1] !== undefined) {
-        this.sendSuccess(
-          response,
-          this.state.listServices(parseTicketId(servicesMatch[1]), url.searchParams.get('areaId') ?? undefined),
-        );
+        this.sendSuccess(response, this.state.listServices(parseTicketId(servicesMatch[1]), url.searchParams.get('areaId') ?? undefined));
         return;
       }
 
@@ -235,43 +239,31 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
       }
 
       if (method === 'GET' && url.pathname === '/api/zalo/bookings') {
-        this.sendSuccess(
-          response,
-          this.state.listTickets(
-            url.searchParams.get('locationId') ?? undefined,
-            parseTicketStatus(url.searchParams.get('status')),
-          ),
-        );
+        this.sendSuccess(response, this.state.listTickets(url.searchParams.get('locationId') ?? undefined, parseTicketStatus(url.searchParams.get('status'))));
         return;
       }
 
       if (method === 'GET' && url.pathname === '/api/zalo/tickets') {
-        this.sendSuccess(
-          response,
-          this.state.listTickets(
-            url.searchParams.get('locationId') ?? undefined,
-            parseTicketStatus(url.searchParams.get('status')),
-          ),
-        );
+        this.sendSuccess(response, this.state.listTickets(url.searchParams.get('locationId') ?? undefined, parseTicketStatus(url.searchParams.get('status'))));
         return;
       }
 
       if (method === 'POST' && url.pathname === '/api/zalo/bookings') {
         const body = requireCreateBookingBody(await readJson(request));
-        const ticket = this.state.createBooking(body.locationId, body.areaId, body.serviceId, body.fullName, body.bookingDate);
+        const ticket = this.state.createBooking(getMockUserId(request), body.locationId, body.areaId, body.serviceId, body.fullName, body.bookingDate, body.bookingTime);
         this.sendSuccess(response, ticket, 201);
         return;
       }
 
       const currentBookingMatch = url.pathname.match(/^\/api\/zalo\/locations\/([^/]+)\/bookings\/current$/);
       if (method === 'GET' && currentBookingMatch?.[1] !== undefined) {
-        this.sendSuccess(response, this.state.getCurrentBooking(parseTicketId(currentBookingMatch[1])));
+        this.sendSuccess(response, this.state.getCurrentBooking(getMockUserId(request), parseTicketId(currentBookingMatch[1])));
         return;
       }
 
       const historyMatch = url.pathname.match(/^\/api\/zalo\/locations\/([^/]+)\/bookings\/history$/);
       if (method === 'GET' && historyMatch?.[1] !== undefined) {
-        this.sendSuccess(response, this.state.listHistory(parseTicketId(historyMatch[1])));
+        this.sendSuccess(response, this.state.listHistory(getMockUserId(request), parseTicketId(historyMatch[1])));
         return;
       }
 
@@ -306,8 +298,7 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
 
       if (method === 'POST' && url.pathname === '/api/zalo/dev/call-next') {
         const raw = await readJson(request);
-        const locationId =
-          isRecord(raw) && Object.keys(raw).length === 0 ? undefined : requireOptionalLocationId(raw);
+        const locationId = isRecord(raw) && Object.keys(raw).length === 0 ? undefined : requireOptionalLocationId(raw);
         this.sendSuccess(response, { ticket: this.state.callNext(locationId) });
         return;
       }
@@ -346,8 +337,6 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
   }
 }
 
-export function createMockZaloQmsServer(
-  options?: MockZaloQmsServerOptions,
-): MockZaloQmsServer {
+export function createMockZaloQmsServer(options?: MockZaloQmsServerOptions): MockZaloQmsServer {
   return new NativeMockZaloQmsServer(options);
 }
