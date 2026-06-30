@@ -147,7 +147,8 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
   private readonly httpServer: Server;
 
 
-  constructor(_options: MockZaloQmsServerOptions = {}) {
+  constructor(options: MockZaloQmsServerOptions = {}) {
+    void options;
     this.httpServer = createServer((request, response) => {
       void this.handleRequest(request, response);
     });
@@ -288,6 +289,17 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
 
       if (method === 'POST' && url.pathname === '/api/zalo/dev/reset') {
         this.state.reset();
+        this.sendSuccess(response, { reset: true });
+        return;
+      }
+
+      if (method === 'GET' && url.pathname === '/api/zalo/dev/notifications') {
+        this.sendSuccess(response, this.state.listNotifications());
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/zalo/dev/reset-notifications') {
+        this.state.resetNotifications();
         this.sendSuccess(response, { reset: true });
         return;
       }

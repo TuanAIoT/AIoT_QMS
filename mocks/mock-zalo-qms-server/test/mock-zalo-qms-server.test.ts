@@ -156,4 +156,98 @@ describe('mock zalo qms server', () => {
     );
     expect(tickets.body.data).toEqual([]);
   });
+
+  it('creates mock notification logs for called and near-turn tickets without duplicates', async () => {
+    const createJusticeBooking = async (fullName: string): Promise<void> => {
+      await request('/api/zalo/bookings', {
+        method: 'POST',
+        body: JSON.stringify({
+          locationId: 'loc-cumta',
+          areaId: 'area-justice',
+          serviceId: 'svc-justice-1',
+          fullName,
+          bookingDate: '2026-06-30',
+        }),
+      });
+    };
+
+    await createJusticeBooking('Người dùng 1');
+    await createJusticeBooking('Người dùng 2');
+    await createJusticeBooking('Người dùng 3');
+    await createJusticeBooking('Người dùng 4');
+    await createJusticeBooking('Người dùng 5');
+
+    const firstCall = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly ticketId: string; readonly ticketNumber: string; readonly status: string } | null } }>(
+      '/api/zalo/dev/call-next',
+      {
+        method: 'POST',
+        body: JSON.stringify({ locationId: 'loc-cumta' }),
+      },
+    );
+    const notifications = await request<{
+      readonly ok: true;
+      readonly data: readonly {
+        readonly ticketNumber: string;
+        readonly reason: 'NEAR_TURN' | 'CALLED';
+        readonly channel: 'MOCK_ZALO';
+        readonly status: 'SENT';
+      }[];
+    }>('/api/zalo/dev/notifications');
+
+    expect(firstCall.status).toBe(200);
+    expect(firstCall.body.data.ticket?.ticketNumber).toBe('0001');
+    expect(firstCall.body.data.ticket?.status).toBe('SERVING');
+    expect(notifications.body.data).toHaveLength(4);
+    expect(notifications.body.data.filter((item) => item.reason === 'CALLED').map((item) => item.ticketNumber)).toEqual(['0001']);
+    expect(notifications.body.data.filter((item) => item.reason === 'NEAR_TURN').map((item) => item.ticketNumber)).toEqual(['0002', '0003', '0004']);
+    expect(notifications.body.data.every((item) => item.channel === 'MOCK_ZALO' && item.status === 'SENT')).toBe(true);
+
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    const secondNotifications = await request<{
+      readonly ok: true;
+      readonly data: readonly {
+        readonly ticketNumber: string;
+        readonly reason: 'NEAR_TURN' | 'CALLED';
+      }[];
+    }>('/api/zalo/dev/notifications');
+
+    expect(secondNotifications.body.data).toHaveLength(6);
+    expect(secondNotifications.body.data.filter((item) => item.reason === 'CALLED').map((item) => item.ticketNumber)).toEqual(['0001', '0002']);
+    expect(secondNotifications.body.data.filter((item) => item.reason === 'NEAR_TURN').map((item) => item.ticketNumber)).toEqual(['0002', '0003', '0004', '0005']);
+  });
+
+  it('resets notification logs independently', async () => {
+    await request('/api/zalo/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        locationId: 'loc-cumta',
+        areaId: 'area-justice',
+        serviceId: 'svc-justice-1',
+        fullName: 'Người dùng reset',
+        bookingDate: '2026-06-30',
+      }),
+    });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+
+    const beforeReset = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
+    await request('/api/zalo/dev/reset-notifications', { method: 'POST' });
+    const afterReset = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
+
+    expect(beforeReset.body.data.length).toBeGreaterThan(0);
+    expect(afterReset.body.data).toEqual([]);
+  });
 });
