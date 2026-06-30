@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -11,6 +10,7 @@ import {
   type QmsServiceDto,
   type QmsTicketDto,
 } from './qms-api';
+import QRCode from './qrcode';
 import { getRuntimeConfig, initializeZaloRuntime, type ZaloRuntimeState } from './runtime';
 import './styles.css';
 
