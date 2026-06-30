@@ -150,11 +150,19 @@ describe('mock zalo qms server', () => {
         bookingDate: '2026-06-27',
       }),
     });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
     await request('/api/zalo/dev/reset', { method: 'POST' });
     const tickets = await request<{ readonly ok: true; readonly data: readonly unknown[] }>(
       '/api/zalo/bookings?locationId=loc-cumta',
     );
+    const notifications = await request<{ readonly ok: true; readonly data: readonly unknown[] }>(
+      '/api/zalo/dev/notifications',
+    );
     expect(tickets.body.data).toEqual([]);
+    expect(notifications.body.data).toEqual([]);
   });
 
   it('creates mock notification logs for called and near-turn tickets without duplicates', async () => {
