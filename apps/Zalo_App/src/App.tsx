@@ -22,9 +22,13 @@ export const ORGANIZATION_EMAIL = 'aiot@aiots.vn';
 export const ORGANIZATION_HOTLINES = ['097 186 8316', '0839 799 889'] as const;
 export const ORGANIZATION_ADDRESS = 'VPGD: Số A21-TT9 Đường Foresa 1 KĐT Xuân Phương, Phường Xuân Phương, Hà Nội.';
 
+export const QUEUE_POLL_INTERVAL_MS = 3_000;
+export const BOOKING_POLL_INTERVAL_MS = 5_000;
+
 type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue';
 type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | null;
 type RetryTarget = Exclude<LoadingTarget, null>;
+type RefreshMode = 'initial' | 'background';
 
 interface UiError {
   readonly code: 'CONFIGURATION_ERROR' | 'REQUEST_ABORTED' | 'AUTH_FAILED' | 'SCHEMA_ERROR' | 'NETWORK_ERROR';
@@ -106,6 +110,47 @@ function mapApiError(error: unknown, retryTarget: RetryTarget): UiError {
   return { code: 'NETWORK_ERROR', message: 'Không kết nối được máy chủ thử nghiệm.', retryTarget };
 }
 
+function clearAbortController(controllerRef: { current: AbortController | null }): void {
+  controllerRef.current?.abort();
+  controllerRef.current = null;
+}
+
+function useAutoRefresh(enabled: boolean, intervalMs: number, onRefresh: () => void): void {
+  const refreshRef = useRef(onRefresh);
+
+  useEffect(() => {
+    refreshRef.current = onRefresh;
+  }, [onRefresh]);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
+    const runRefresh = (): void => {
+      refreshRef.current();
+    };
+    const intervalId = window.setInterval(runRefresh, intervalMs);
+    const handleVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') {
+        runRefresh();
+      }
+    };
+    const handleFocus = (): void => {
+      runRefresh();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [enabled, intervalMs]);
+}
+
 function HomeBanner({ onGoBooking, onGoHistory, onGoQueue }: { readonly onGoBooking: () => void; readonly onGoHistory: () => void; readonly onGoQueue: () => void; }) {
   return (
     <section className="home-screen">
@@ -170,6 +215,10 @@ function ErrorBanner({ error, onRetry }: { readonly error: UiError; readonly onR
 
 function LoadingState({ label }: { readonly label: string }) {
   return <section className="loading-card" role="status" aria-live="polite"><p>{label}</p></section>;
+}
+
+function SyncNote({ message }: { readonly message: string }) {
+  return <p className="sync-note" role="status">{message}</p>;
 }
 
 function LocationPicker({
@@ -396,12 +445,14 @@ function HistoryScreen({
   currentBooking,
   history,
   loading,
+  syncMessage,
   onBack,
   onViewCurrent,
 }: {
   readonly currentBooking: QmsTicketDto | null;
   readonly history: readonly QmsTicketDto[];
   readonly loading: boolean;
+  readonly syncMessage: string | null;
   readonly onBack: () => void;
   readonly onViewCurrent: () => void;
 }) {
@@ -415,6 +466,7 @@ function HistoryScreen({
           <p>Phiếu đang hoạt động và các lượt trước đó</p>
         </div>
       </header>
+      {syncMessage === null ? null : <SyncNote message={syncMessage} />}
       {loading ? <LoadingState label="Đang tải dữ liệu..." /> : null}
       {currentBooking === null ? (
         <section className="empty-card">
@@ -453,7 +505,7 @@ function HistoryScreen({
   );
 }
 
-function QueueScreen({ locations, location, queueStatus, currentTicketId, loading, onBack, onSelectLocation, onRefresh }: { readonly locations: readonly LocationModel[]; readonly location: LocationModel | null; readonly queueStatus: QmsQueueStatusDto | null; readonly currentTicketId: string | null; readonly loading: boolean; readonly onBack: () => void; readonly onSelectLocation: (location: LocationModel) => void; readonly onRefresh: () => void; }) {
+function QueueScreen({ locations, location, queueStatus, currentTicketId, loading, syncMessage, onBack, onSelectLocation }: { readonly locations: readonly LocationModel[]; readonly location: LocationModel | null; readonly queueStatus: QmsQueueStatusDto | null; readonly currentTicketId: string | null; readonly loading: boolean; readonly syncMessage: string | null; readonly onBack: () => void; readonly onSelectLocation: (location: LocationModel) => void; }) {
   const [expandedCounters, setExpandedCounters] = useState<ReadonlySet<string>>(() => new Set());
   const [showLocationList, setShowLocationList] = useState(location === null);
   const isMine = (ticketId: string): boolean => ticketId === currentTicketId;
@@ -477,6 +529,7 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
           <p>{location?.address ?? 'Chọn đơn vị để xem tình hình'}</p>
         </div>
       </header>
+      {syncMessage === null ? null : <SyncNote message={syncMessage} />}
       {location === null || showLocationList ? (
         <section className="section-block queue-location-section">
           <p className="section-kicker">Chọn đơn vị</p>
@@ -496,7 +549,6 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
         <section className="section-block queue-location-section">
           <div className="queue-action-row">
             <button type="button" className="secondary-button queue-action-button" onClick={() => setShowLocationList(true)}>Chọn lại đơn vị</button>
-            <button type="button" className="secondary-button queue-action-button" onClick={onRefresh} disabled={loading}>{loading ? 'Đang làm mới...' : 'Làm mới'}</button>
           </div>
         </section>
       )}
@@ -552,8 +604,11 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [fullName, setFullName] = useState('');
   const [bookingDate, setBookingDate] = useState(() => toLocalDateValue(new Date()));
   const bookingInFlight = useRef(false);
-  const queueInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
+  const historyController = useRef<AbortController | null>(null);
+  const queueController = useRef<AbortController | null>(null);
+  const [historySyncMessage, setHistorySyncMessage] = useState<string | null>(null);
+  const [queueSyncMessage, setQueueSyncMessage] = useState<string | null>(null);
   const navigate = useCallback((nextScreen: Screen) => {
     window.history.pushState({ qmsScreen: nextScreen }, '', window.location.href);
     setScreen(nextScreen);
@@ -617,43 +672,89 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
   }, [api, selectedLocation]);
 
-  const loadQueue = useCallback(async (locationId: string) => {
-    if (queueInFlight.current) {
+  const loadQueue = useCallback(async (locationId: string, mode: RefreshMode = 'initial') => {
+    if (!hasText(locationId)) {
       return;
     }
-    queueInFlight.current = true;
-    setLoading('queue');
-    setError(null);
-    setQueueStatus(null);
+    clearAbortController(queueController);
+    const controller = new AbortController();
+    queueController.current = controller;
     const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
     setSelectedLocation(matchedLocation);
+    if (mode === 'initial') {
+      setLoading('queue');
+      setError(null);
+      setQueueSyncMessage(null);
+    }
     try {
-      const result = await api.getQueueStatus(locationId, requestController.current?.signal);
+      const result = await api.getQueueStatus(locationId, controller.signal);
+      if (queueController.current !== controller) {
+        return;
+      }
       setQueueStatus(result);
+      setQueueSyncMessage(null);
     } catch (caught) {
-      setError(mapApiError(caught, 'queue'));
+      if (controller.signal.aborted) {
+        return;
+      }
+      const nextError = mapApiError(caught, 'queue');
+      if (mode === 'background') {
+        setQueueSyncMessage('Không đồng bộ được tình hình. Ứng dụng sẽ tự thử lại.');
+      } else {
+        setError(nextError);
+      }
     } finally {
-      queueInFlight.current = false;
-      setLoading(null);
+      if (queueController.current === controller) {
+        queueController.current = null;
+      }
+      if (mode === 'initial') {
+        setLoading((current) => (current === 'queue' ? null : current));
+      }
     }
   }, [api, locations]);
 
-  const loadHistory = useCallback(async (locationId: string) => {
-    setLoading('history');
-    setError(null);
+  const loadHistory = useCallback(async (locationId: string, mode: RefreshMode = 'initial') => {
+    if (!hasText(locationId)) {
+      return;
+    }
+    clearAbortController(historyController);
+    const controller = new AbortController();
+    historyController.current = controller;
     const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
     setSelectedLocation(matchedLocation);
+    if (mode === 'initial') {
+      setLoading('history');
+      setError(null);
+      setHistorySyncMessage(null);
+    }
     try {
       const [current, history] = await Promise.all([
-        api.getCurrentBooking(locationId, requestController.current?.signal),
-        api.listBookingHistory(locationId, requestController.current?.signal),
+        api.getCurrentBooking(locationId, controller.signal),
+        api.listBookingHistory(locationId, controller.signal),
       ]);
+      if (historyController.current !== controller) {
+        return;
+      }
       setCurrentBooking(current);
       setBookingHistory(history);
+      setHistorySyncMessage(null);
     } catch (caught) {
-      setError(mapApiError(caught, 'history'));
+      if (controller.signal.aborted) {
+        return;
+      }
+      const nextError = mapApiError(caught, 'history');
+      if (mode === 'background') {
+        setHistorySyncMessage('Không đồng bộ được phiếu đặt. Ứng dụng sẽ tự thử lại.');
+      } else {
+        setError(nextError);
+      }
     } finally {
-      setLoading(null);
+      if (historyController.current === controller) {
+        historyController.current = null;
+      }
+      if (mode === 'initial') {
+        setLoading((current) => (current === 'history' ? null : current));
+      }
     }
   }, [api, locations]);
 
@@ -661,6 +762,8 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     requestController.current = new AbortController();
     return () => {
       requestController.current?.abort();
+      clearAbortController(historyController);
+      clearAbortController(queueController);
       requestController.current = null;
     };
   }, []);
@@ -708,6 +811,29 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       window.removeEventListener('popstate', onPopState);
     };
   }, [loadLocations]);
+
+  useEffect(() => {
+    if (screen !== 'history') {
+      clearAbortController(historyController);
+      setHistorySyncMessage(null);
+    }
+    if (screen !== 'queue') {
+      clearAbortController(queueController);
+      setQueueSyncMessage(null);
+    }
+  }, [screen]);
+
+  useAutoRefresh(screen === 'history' && selectedLocation !== null, BOOKING_POLL_INTERVAL_MS, () => {
+    if (selectedLocation !== null) {
+      void loadHistory(selectedLocation.id, 'background');
+    }
+  });
+
+  useAutoRefresh(screen === 'queue' && selectedLocation !== null, QUEUE_POLL_INTERVAL_MS, () => {
+    if (selectedLocation !== null) {
+      void loadQueue(selectedLocation.id, 'background');
+    }
+  });
 
   const createBooking = useCallback(async () => {
     if (bookingInFlight.current || selectedLocation === null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate)) {
@@ -774,11 +900,11 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       return;
     }
     if (error.retryTarget === 'queue' && selectedLocation !== null) {
-      void loadQueue(selectedLocation.id);
+      void loadQueue(selectedLocation.id, 'initial');
       return;
     }
     if (error.retryTarget === 'history' && selectedLocation !== null) {
-      void loadHistory(selectedLocation.id);
+      void loadHistory(selectedLocation.id, 'initial');
       return;
     }
   }, [error, loadAreas, loadHistory, loadLocations, loadQueue, loadServices, selectedAreaId, selectedLocation]);
@@ -807,21 +933,25 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onGoBooking={() => navigate('locations')}
           onGoHistory={() => {
             navigate('history');
-            const locationId = selectedLocation?.id ?? locations[0]?.id;
+            const locationId = currentBooking?.locationId ?? selectedLocation?.id ?? locations[0]?.id;
+            const nextLocation = locationId === undefined ? null : locations.find((location) => location.id === locationId) ?? null;
+            setSelectedLocation(nextLocation);
             if (locationId !== undefined) {
-              void loadHistory(locationId);
+              void loadHistory(locationId, 'initial');
             }
           }}
           onGoQueue={() => {
             navigate('queue');
-            setQueueStatus(null);
+            setQueueSyncMessage(null);
             void Promise.all(locations.map(async (location) => api.getCurrentBooking(location.id, requestController.current?.signal)))
               .then((bookings) => {
                 const active = currentBooking ?? bookings.find((booking) => booking !== null) ?? null;
                 setCurrentBooking(active);
                 const activeLocation = active === null ? null : locations.find((item) => item.id === active.locationId) ?? null;
                 setSelectedLocation(activeLocation);
-                if (activeLocation !== null) void loadQueue(activeLocation.id);
+                if (activeLocation !== null) {
+                  void loadQueue(activeLocation.id, 'initial');
+                }
               })
               .catch((caught) => setError(mapApiError(caught, 'queue')));
           }}
@@ -877,6 +1007,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           currentBooking={currentBooking}
           history={bookingHistory}
           loading={loading === 'history'}
+          syncMessage={historySyncMessage}
           onBack={() => setScreen('home')}
           onViewCurrent={() => navigate('current-booking')}
         />
@@ -888,13 +1019,9 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           queueStatus={queueStatus}
           currentTicketId={currentBooking?.ticketId ?? null}
           loading={loading === 'queue'}
+          syncMessage={queueSyncMessage}
           onBack={() => setScreen('home')}
-          onSelectLocation={(location) => void loadQueue(location.id)}
-          onRefresh={() => {
-            if (selectedLocation !== null) {
-              void loadQueue(selectedLocation.id);
-            }
-          }}
+          onSelectLocation={(location) => void loadQueue(location.id, 'initial')}
         />
       ) : null}
       {loading === 'bootstrap' ? <LoadingState label="Đang tải danh mục..." /> : null}

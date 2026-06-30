@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { APP_NAME, App } from './App';
+import { APP_NAME, App, BOOKING_POLL_INTERVAL_MS, QUEUE_POLL_INTERVAL_MS } from './App';
 import { createQmsApiClient, QmsApiError } from './qms-api';
 import type { QmsBookingApiClient, QmsLocationDto, QmsQueueStatusDto, QmsServiceDto, QmsTicketDto } from './qms-api';
 
@@ -117,9 +117,17 @@ async function openBookingForm(): Promise<void> {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(SERVICES[0]!.serviceName) }));
 }
 
+async function flushAsyncWork(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 describe('Zalo App booking flow', () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('renders the home screen and contact links', async () => {
@@ -204,13 +212,14 @@ describe('Zalo App booking flow', () => {
     expect(screen.getByRole('button', { name: 'Xem chi tiết / QR' })).toBeTruthy();
   });
 
-  it('shows queue status and waiting tickets', async () => {
+  it('shows queue status and waiting tickets without a refresh button', async () => {
     const api = createApi();
     renderApp(api);
 
     fireEvent.click(await screen.findByRole('button', { name: /Tình hình số thứ tự/ }));
     expect(await screen.findByRole('heading', { level: 1, name: LOCATIONS[0]!.locationName })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Chọn lại đơn vị' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Chọn lại đơn vị/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Làm mới|Đang làm mới/ })).toBeNull();
     expect(document.body.textContent?.toUpperCase()).not.toContain('BƯỚC 1');
     expect(document.body.textContent).not.toContain('Đơn vị đang xem');
     expect(await screen.findByText('Tình hình số thứ tự')).toBeTruthy();
@@ -247,7 +256,7 @@ describe('Zalo App booking flow', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /Tình hình số thứ tự/ }));
     await screen.findByText(/Quầy 01 - Khai sinh/);
-    fireEvent.click(screen.getByRole('button', { name: 'Chọn lại đơn vị' }));
+    fireEvent.click(screen.getByRole('button', { name: /Chọn lại đơn vị/ }));
     expect(screen.getAllByRole('button', { name: new RegExp(LOCATIONS[1]!.locationName) })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: new RegExp(LOCATIONS[1]!.locationName) }));
     await waitFor(() => expect(getQueueStatus).toHaveBeenLastCalledWith('loc-002', expect.any(AbortSignal)));
@@ -276,19 +285,51 @@ describe('Zalo App booking flow', () => {
     expect(screen.getAllByText(LOCATIONS[0]!.address)).toHaveLength(1);
   });
 
-  it('prevents duplicate queue refresh requests', async () => {
-    let resolveQueue: ((status: QmsQueueStatusDto) => void) | undefined;
-    const getQueueStatus = vi.fn(() => new Promise<QmsQueueStatusDto>((resolve) => { resolveQueue = resolve; }));
+  it('auto refreshes queue status on interval without showing a refresh button', async () => {
+    const getQueueStatus = vi.fn(async () => createQueueStatus());
     const api = createApi({ getQueueStatus });
     renderApp(api);
-    fireEvent.click(await screen.findByRole('button', { name: /Tình hình số thứ tự/ }));
-    await waitFor(() => expect(getQueueStatus).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('button', { name: 'Đang làm mới...' }).hasAttribute('disabled')).toBe(true);
-    resolveQueue?.(createQueueStatus());
-    await screen.findByRole('button', { name: 'Làm mới' });
-    fireEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Đang làm mới...' }));
+    const queueButton = await screen.findByRole('button', { name: /Tình hình số thứ tự/ });
+    vi.useFakeTimers();
+    fireEvent.click(queueButton);
+    await flushAsyncWork();
+    expect(getQueueStatus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Làm mới|Đang làm mới/ })).toBeNull();
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_INTERVAL_MS);
+    await flushAsyncWork();
     expect(getQueueStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('cleans up queue polling when leaving the screen', async () => {
+    const getQueueStatus = vi.fn(async () => createQueueStatus());
+    const api = createApi({ getQueueStatus });
+    renderApp(api);
+    const queueButton = await screen.findByRole('button', { name: /Tình hình số thứ tự/ });
+    vi.useFakeTimers();
+    fireEvent.click(queueButton);
+    await flushAsyncWork();
+    expect(getQueueStatus).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_INTERVAL_MS * 2);
+    expect(getQueueStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto refreshes current booking and history on interval', async () => {
+    const getCurrentBooking = vi.fn(async () => createTicket());
+    const listBookingHistory = vi.fn(async () => [createTicket({ status: 'COMPLETED' })]);
+    const api = createApi({ getCurrentBooking, listBookingHistory });
+    renderApp(api);
+
+    const historyButton = await screen.findByRole('button', { name: /Số đã đặt/ });
+    vi.useFakeTimers();
+    fireEvent.click(historyButton);
+    await flushAsyncWork();
+    expect(getCurrentBooking).toHaveBeenCalledTimes(1);
+    expect(listBookingHistory).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(BOOKING_POLL_INTERVAL_MS);
+    await flushAsyncWork();
+    expect(getCurrentBooking).toHaveBeenCalledTimes(2);
+    expect(listBookingHistory).toHaveBeenCalledTimes(2);
   });
 
   it('rejects malformed schema without confusing it with network failure', async () => {

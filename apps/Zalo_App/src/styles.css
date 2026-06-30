@@ -276,6 +276,12 @@ select {
   font-size: 0.94rem;
 }
 
+.sync-note {
+  margin: -2px 4px 0;
+  color: #5d6c82;
+  font-size: 0.92rem;
+}
+
 .contact-card strong,
 .context-card strong,
 .counter-card strong,
