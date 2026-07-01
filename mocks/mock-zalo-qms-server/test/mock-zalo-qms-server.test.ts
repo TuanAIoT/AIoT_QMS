@@ -8,6 +8,12 @@ import { MockZaloQmsState } from '../src/state.js';
 let server: MockZaloQmsServer;
 let baseUrl: string;
 
+function getFutureBookingTime(offsetMinutes = 30): string {
+  const date = new Date();
+  date.setMinutes(date.getMinutes() + offsetMinutes, 0, 0);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -33,7 +39,7 @@ function bookingBody(overrides: Partial<{
     serviceId: 'svc-justice-1',
     fullName: 'Nguyễn Văn A',
     bookingDate: '2026-07-01',
-    bookingTime: '09:30',
+    bookingTime: getFutureBookingTime(),
     ...overrides,
   };
 }
@@ -72,9 +78,9 @@ describe('mock zalo qms server', () => {
     });
 
     expect(created.status).toBe(201);
-    expect(created.body.data.bookingTime).toBe('09:30');
+    expect(created.body.data.bookingTime).toBe(bookingBody().bookingTime);
     expect(created.body.data.mockUserId).toBe('user-a');
-    expect(current.body.data?.bookingTime).toBe('09:30');
+    expect(current.body.data?.bookingTime).toBe(bookingBody().bookingTime);
   });
 
   it('blocks same user from creating a second active booking at the same location', async () => {
@@ -86,7 +92,7 @@ describe('mock zalo qms server', () => {
     const duplicate = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/bookings', {
       method: 'POST',
       headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ bookingTime: '09:45' })),
+      body: JSON.stringify(bookingBody({ bookingTime: getFutureBookingTime(45) })),
     });
 
     expect(duplicate.status).toBe(409);
@@ -106,13 +112,13 @@ describe('mock zalo qms server', () => {
         locationId: 'loc-aiot',
         areaId: 'area-justice',
         serviceId: 'svc-aiot-1',
-        bookingTime: '10:00',
+        bookingTime: getFutureBookingTime(60),
       })),
     });
     const differentUser = await request('/api/zalo/bookings', {
       method: 'POST',
       headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-      body: JSON.stringify(bookingBody({ bookingTime: '10:15' })),
+      body: JSON.stringify(bookingBody({ bookingTime: getFutureBookingTime(75) })),
     });
 
     expect(first.status).toBe(201);
@@ -133,7 +139,7 @@ describe('mock zalo qms server', () => {
     const rebooked = await request('/api/zalo/bookings', {
       method: 'POST',
       headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ bookingTime: '11:00' })),
+      body: JSON.stringify(bookingBody({ bookingTime: getFutureBookingTime(90) })),
     });
 
     expect(cancelled.status).toBe(200);
@@ -149,7 +155,7 @@ describe('mock zalo qms server', () => {
     await request('/api/zalo/bookings', {
       method: 'POST',
       headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-      body: JSON.stringify(bookingBody({ fullName: 'Người B', bookingTime: '09:45' })),
+      body: JSON.stringify(bookingBody({ fullName: 'Người B', bookingTime: getFutureBookingTime(45) })),
     });
     await request('/api/zalo/bookings/' + createdA.body.data.ticketId + '/cancel', {
       method: 'POST',

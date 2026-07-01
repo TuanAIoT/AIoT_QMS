@@ -182,7 +182,7 @@ describe('Zalo App booking flow', () => {
     const [expectedHour, expectedMinute] = getCurrentTimeForTest().split(':');
     expect((screen.getByLabelText('Giờ') as HTMLSelectElement).value).toBe(expectedHour);
     expect((screen.getByLabelText('Phút') as HTMLSelectElement).value).toBe(expectedMinute);
-    expect(screen.getByText(getCurrentTimeForTest())).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Chọn giờ đặt số' })).toBeTruthy();
     expect(screen.getByText(/Đổi kiểu chọn giờ/)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Nguyễn Văn A' } });

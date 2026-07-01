@@ -372,28 +372,6 @@ function BookingScreen({
       </header>
 
       <section className="section-block">
-        <SectionTitle title="Bảng lịch ngày" />
-        <div className="date-strip">
-          {dateChoices.map((date) => {
-            const value = toLocalDateValue(date);
-            const label = new Intl.DateTimeFormat('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit' }).format(date);
-            return (
-              <button
-                key={value}
-                type="button"
-                className={`date-chip ${bookingDate === value ? 'selected' : ''}`}
-                data-date={value}
-                onClick={() => onBookingDateChange(value)}
-                aria-pressed={bookingDate === value}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="section-block">
         <SectionTitle title="Lĩnh vực" />
         {loadingArea ? <LoadingState label="Đang tải lĩnh vực..." /> : null}
         {areaError === null ? null : <section className="inline-error" role="alert"><p>{areaError.message}</p><button type="button" onClick={onRetry}>Thử lại</button></section>}
@@ -438,6 +416,25 @@ function BookingScreen({
         <SectionTitle title="Thông tin người đăng ký" />
         <label htmlFor="full-name">Họ và tên</label>
         <input id="full-name" value={fullName} onChange={(event) => onFullNameChange(event.target.value)} placeholder="Nhập họ và tên" />
+        <label>Ngày đặt số</label>
+        <div className="date-strip" role="group" aria-label="Chọn ngày đặt số">
+          {dateChoices.map((date) => {
+            const value = toLocalDateValue(date);
+            const label = new Intl.DateTimeFormat('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit' }).format(date);
+            return (
+              <button
+                key={value}
+                type="button"
+                className={`date-chip ${bookingDate === value ? 'selected' : ''}`}
+                data-date={value}
+                onClick={() => onBookingDateChange(value)}
+                aria-pressed={bookingDate === value}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <label htmlFor="booking-time">Giờ đặt số</label>
         {timePickerMode === 'select' ? (
           <div className="time-picker-card">
@@ -460,7 +457,6 @@ function BookingScreen({
                 </select>
               </label>
             </div>
-            <strong className="time-picker-preview" aria-live="polite">{bookingTime}</strong>
           </div>
         ) : (
           <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} onChange={(event) => onBookingTimeChange(event.target.value)} />

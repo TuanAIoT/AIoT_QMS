@@ -505,14 +505,6 @@ select {
   font-weight: 800;
 }
 
-.time-picker-preview {
-  display: block;
-  color: #0068ff;
-  font-size: 1.1rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .time-picker-toggle {
   width: auto;
   margin-top: 10px;
@@ -597,9 +589,13 @@ select {
 
 .service-card {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 84px;
+  padding: 16px;
   text-align: left;
   color: #102033;
   border: 1px solid #dfe8f4;
@@ -625,11 +621,18 @@ select {
 .service-copy {
   display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .service-state {
+  justify-self: end;
+  align-self: center;
+  padding: 10px 14px;
+  border-radius: 999px;
   color: #0068ff;
+  background: rgb(0 104 255 / 10%);
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .history-ticket-card {
@@ -914,12 +917,14 @@ select {
     width: 64px;
   }
 
-  .service-card,
+  .service-card {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+  }
+
   .ticket-list-card {
     grid-template-columns: 40px 1fr;
   }
 
-  .service-state,
   .ticket-list-time {
     grid-column: 2;
     justify-self: start;
