@@ -149,7 +149,7 @@ function mockCurrentDate(iso: string): void {
   const RealDate = Date;
   const fixedDate = new RealDate(iso);
   class MockDate extends RealDate {
-    constructor(...args: ConstructorParameters<DateConstructor>) {
+    constructor(...args: [] | ConstructorParameters<typeof RealDate>) {
       super(args.length === 0 ? fixedDate.toISOString() : args[0]);
     }
 

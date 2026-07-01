@@ -1,3 +1,5 @@
+import * as zaloApis from 'zmp-sdk/apis';
+
 export type ZaloRuntimeKind = 'zalo-mini-app' | 'browser-development';
 
 export type ZaloRuntimeState =
@@ -15,22 +17,14 @@ export interface ZaloRuntimeConfig {
 export type SystemInfoReader = () => unknown | Promise<unknown>;
 
 const DEFAULT_SYSTEM_INFO_TIMEOUT_MS = 1_500;
+type OptionalZaloOpenUrl = ((options: { readonly url: string }) => Promise<unknown>) | undefined;
+const sdkApis = zaloApis as typeof zaloApis & { readonly openUrl?: OptionalZaloOpenUrl };
 
 async function readZaloSystemInfo(): Promise<unknown> {
-  const moduleName = 'zmp-sdk/apis';
-  const sdkModule = (await import(/* @vite-ignore */ moduleName)) as unknown;
-  if (
-    !isRecord(sdkModule) ||
-    typeof sdkModule.getSystemInfo !== 'function'
-  ) {
+  if (typeof zaloApis.getSystemInfo !== 'function') {
     throw new Error('Zalo SDK getSystemInfo is unavailable.');
   }
-  return sdkModule.getSystemInfo();
-}
-
-async function loadZaloApis(): Promise<unknown> {
-  const moduleName = 'zmp-sdk/apis';
-  return import(/* @vite-ignore */ moduleName);
+  return zaloApis.getSystemInfo();
 }
 
 function isHttpUrl(url: string): boolean {
@@ -111,18 +105,17 @@ export async function openExternalUrl(url: string): Promise<boolean> {
     return false;
   }
   try {
-    const sdkModule = await loadZaloApis();
-    if (isRecord(sdkModule) && typeof sdkModule.openWebview === 'function') {
+    if (typeof sdkApis.openWebview === 'function') {
       try {
-        await sdkModule.openWebview({ url });
+        await sdkApis.openWebview({ url });
         return true;
       } catch (error) {
         console.warn('openWebview failed', error);
       }
     }
-    if (isRecord(sdkModule) && typeof sdkModule.openUrl === 'function') {
+    if (typeof sdkApis.openUrl === 'function') {
       try {
-        await sdkModule.openUrl({ url });
+        await sdkApis.openUrl({ url });
         return true;
       } catch (error) {
         console.warn('openUrl failed', error);
