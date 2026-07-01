@@ -102,18 +102,40 @@ function createApi(overrides: Partial<QmsBookingApiClient> = {}): QmsBookingApiC
   };
 }
 
-function getCurrentTimeForTest(): string {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+function formatTimeForTest(date: Date): string {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function getFutureTimeForTest(): string {
-  const now = new Date();
-  if (now.getHours() === 23 && now.getMinutes() === 59) {
-    return getCurrentTimeForTest();
+function getRoundedBookingTimeForTest(now = new Date()): string {
+  const futureMinutes = (now.getHours() * 60) + now.getMinutes() + 5;
+  const roundedMinutes = Math.ceil(futureMinutes / 5) * 5;
+  const roundedDate = new Date(now);
+  roundedDate.setHours(Math.floor(roundedMinutes / 60), roundedMinutes % 60, 0, 0);
+  return formatTimeForTest(roundedDate);
+}
+
+function getSelectableFutureTimeForTest(now = new Date()): string {
+  const roundedText = getRoundedBookingTimeForTest(now);
+  const [hourText, minuteText] = roundedText.split(':');
+  const future = new Date(now);
+  future.setHours(Number.parseInt(hourText ?? '0', 10), Number.parseInt(minuteText ?? '0', 10), 0, 0);
+  future.setMinutes(future.getMinutes() + 5, 0, 0);
+  return formatTimeForTest(future);
+}
+
+function mockCurrentDate(iso: string): void {
+  const RealDate = Date;
+  const fixedDate = new RealDate(iso);
+  class MockDate extends RealDate {
+    constructor(...args: any[]) {
+      super(args.length === 0 ? fixedDate.toISOString() : args[0]);
+    }
+
+    static override now(): number {
+      return fixedDate.getTime();
+    }
   }
-  const future = new Date(now.getTime() + 60_000);
-  return `${String(future.getHours()).padStart(2, '0')}:${String(future.getMinutes()).padStart(2, '0')}`;
+  vi.stubGlobal('Date', MockDate as unknown as DateConstructor);
 }
 
 function renderApp(api = createApi()) {
@@ -137,7 +159,7 @@ async function selectAreaAndService(): Promise<void> {
 async function fillBookingForm(hour?: string, minute?: string): Promise<void> {
   await selectAreaAndService();
   fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Nguyễn Văn A' } });
-  const [nextHour, nextMinute] = (hour === undefined || minute === undefined ? getFutureTimeForTest() : `${hour}:${minute}`).split(':');
+  const [nextHour, nextMinute] = (hour === undefined || minute === undefined ? getSelectableFutureTimeForTest() : `${hour}:${minute}`).split(':');
   fireEvent.change(screen.getByLabelText('Giờ'), { target: { value: nextHour } });
   fireEvent.change(screen.getByLabelText('Phút'), { target: { value: nextMinute } });
 }
@@ -153,6 +175,7 @@ describe('Zalo App booking flow', () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     window.localStorage.clear();
   });
 
@@ -170,38 +193,38 @@ describe('Zalo App booking flow', () => {
     await waitFor(() => expect(api.getLocations).toHaveBeenCalledTimes(1));
   });
 
-  it('defaults bookingTime to the current time and submits HH:mm from the select UI', async () => {
+  it('defaults bookingTime to now plus 5 minutes rounded to the next 5-minute slot and submits HH:mm', async () => {
     const api = createApi({
       getCurrentBooking: vi.fn(async () => null),
     });
+    mockCurrentDate('2026-07-01T09:22:00');
     renderApp(api);
 
     await openBookingForm();
     await selectAreaAndService();
 
-    const [expectedHour, expectedMinute] = getCurrentTimeForTest().split(':');
+    const [expectedHour, expectedMinute] = getRoundedBookingTimeForTest().split(':');
     expect((screen.getByLabelText('Giờ') as HTMLSelectElement).value).toBe(expectedHour);
     expect((screen.getByLabelText('Phút') as HTMLSelectElement).value).toBe(expectedMinute);
     expect(screen.getByRole('group', { name: 'Chọn giờ đặt số' })).toBeTruthy();
     expect(screen.getByText(/Đổi kiểu chọn giờ/)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Nguyễn Văn A' } });
-    const futureTime = getFutureTimeForTest();
+    const futureTime = getSelectableFutureTimeForTest();
     const [futureHour, futureMinute] = futureTime.split(':');
     fireEvent.change(screen.getByLabelText('Giờ'), { target: { value: futureHour } });
     fireEvent.change(screen.getByLabelText('Phút'), { target: { value: futureMinute } });
     fireEvent.click(screen.getByRole('button', { name: 'Xác nhận đặt số' }));
 
-    await waitFor(() =>
-      expect(api.createBooking).toHaveBeenCalledWith({
-        locationId: 'loc-001',
-        areaId: 'area-justice',
-        serviceId: 'svc-justice-1',
-        fullName: 'Nguyễn Văn A',
-        bookingDate: expect.any(String),
-        bookingTime: futureTime,
-      }, expect.any(AbortSignal)),
-    );
+    await flushAsyncWork();
+    expect(api.createBooking).toHaveBeenCalledWith({
+      locationId: 'loc-001',
+      areaId: 'area-justice',
+      serviceId: 'svc-justice-1',
+      fullName: 'Nguyễn Văn A',
+      bookingDate: expect.any(String),
+      bookingTime: futureTime,
+    }, expect.any(AbortSignal));
   });
 
   it('renders the toggle and switches to native time input mode', async () => {
@@ -212,22 +235,44 @@ describe('Zalo App booking flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Đổi kiểu chọn giờ/ }));
     const nativeInput = screen.getByLabelText('Giờ đặt số');
     expect(nativeInput.getAttribute('type')).toBe('time');
+    expect(nativeInput.getAttribute('min')).toBeTruthy();
+    expect(nativeInput.getAttribute('max')).toBe('20:55');
+    expect(nativeInput.getAttribute('step')).toBe('300');
   });
 
-  it('blocks submit for past time on today and keeps the warning visible', async () => {
+  it('limits quick-pick hours to 06-20 and minutes to 5-minute steps', async () => {
+    renderApp(createApi({ getCurrentBooking: vi.fn(async () => null) }));
+
+    await openBookingForm();
+    await selectAreaAndService();
+
+    const hourOptions = Array.from((screen.getByLabelText('Giờ') as HTMLSelectElement).options).map((option) => option.value);
+    const minuteOptions = Array.from((screen.getByLabelText('Phút') as HTMLSelectElement).options).map((option) => option.value);
+
+    expect(hourOptions).toEqual(['06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20']);
+    expect(minuteOptions).toEqual(['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55']);
+  });
+
+  it('shows a toast for invalid booking time and clears it after choosing a valid time', async () => {
     const api = createApi({
       getCurrentBooking: vi.fn(async () => null),
     });
+    mockCurrentDate('2026-07-01T09:22:00');
     renderApp(api);
 
     await openBookingForm();
     await selectAreaAndService();
     fireEvent.change(screen.getByLabelText('Họ và tên'), { target: { value: 'Nguyễn Văn A' } });
-    fireEvent.change(screen.getByLabelText('Giờ'), { target: { value: '00' } });
-    fireEvent.change(screen.getByLabelText('Phút'), { target: { value: '00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Đổi kiểu chọn giờ/ }));
+    const nativeInput = screen.getByLabelText('Giờ đặt số');
+    fireEvent.change(nativeInput, { target: { value: '09:20' } });
+    fireEvent.keyDown(nativeInput, { key: 'Enter', code: 'Enter' });
 
-    expect(screen.getByRole('button', { name: 'Xác nhận đặt số' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByText(/Vui lòng chọn giờ hiện tại hoặc muộn hơn/i)).toBeTruthy();
+    await flushAsyncWork();
+    expect(screen.getByRole('alert').textContent).toContain('Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.');
+    fireEvent.change(nativeInput, { target: { value: '09:30' } });
+    await flushAsyncWork();
+    expect(screen.queryByText('Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.')).toBeNull();
     expect(api.createBooking).not.toHaveBeenCalled();
   });
 

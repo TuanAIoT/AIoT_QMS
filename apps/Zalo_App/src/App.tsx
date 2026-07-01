@@ -76,43 +76,105 @@ function formatBookingSlot(bookingDate: string, bookingTime: string): string {
   return `${bookingDate} ${bookingTime}`;
 }
 
-function getCurrentTimeValue(date = new Date()): string {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
-function clampBookingTimeForDate(bookingDate: string, bookingTime: string): string {
-  if (!hasText(bookingTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
-    return getCurrentTimeValue();
-  }
-  const minBookingTime = getMinBookingTime(bookingDate);
-  if (minBookingTime !== undefined && bookingTime < minBookingTime) {
-    return minBookingTime;
-  }
-  return bookingTime;
-}
-
-function getMinBookingTime(bookingDate: string): string | undefined {
-  if (bookingDate !== toLocalDateValue(new Date())) {
-    return undefined;
-  }
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-}
-
-function isBookingTimeValid(bookingDate: string, bookingTime: string): boolean {
-  if (!hasText(bookingTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
-    return false;
-  }
-  const minBookingTime = getMinBookingTime(bookingDate);
-  return minBookingTime === undefined || bookingTime >= minBookingTime;
-}
-
 function toLocalDateValue(date: Date): string {
   return [
     String(date.getFullYear()),
     String(date.getMonth() + 1).padStart(2, '0'),
     String(date.getDate()).padStart(2, '0'),
   ].join('-');
+}
+
+const BOOKING_START_HOUR = 6;
+const BOOKING_END_HOUR = 20;
+const BOOKING_END_MINUTE = 55;
+const BOOKING_TIME_STEP_MINUTES = 5;
+const BOOKING_LEAD_MINUTES = 5;
+const BOOKING_START_MINUTES = BOOKING_START_HOUR * 60;
+const BOOKING_END_MINUTES = (BOOKING_END_HOUR * 60) + BOOKING_END_MINUTE;
+
+function formatTimeValue(totalMinutes: number): string {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function parseTimeValue(value: string): number | null {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+    return null;
+  }
+  const [hourText, minuteText] = value.split(':');
+  return (Number.parseInt(hourText ?? '', 10) * 60) + Number.parseInt(minuteText ?? '', 10);
+}
+
+function roundUpToStep(totalMinutes: number, stepMinutes: number): number {
+  return Math.ceil(totalMinutes / stepMinutes) * stepMinutes;
+}
+
+function getEarliestBookingMinutes(bookingDate: string, now = new Date()): number | null {
+  if (bookingDate !== toLocalDateValue(now)) {
+    return BOOKING_START_MINUTES;
+  }
+  const roundedLeadMinutes = roundUpToStep((now.getHours() * 60) + now.getMinutes() + BOOKING_LEAD_MINUTES, BOOKING_TIME_STEP_MINUTES);
+  const earliestMinutes = Math.max(BOOKING_START_MINUTES, roundedLeadMinutes);
+  return earliestMinutes > BOOKING_END_MINUTES ? null : earliestMinutes;
+}
+
+function getNextBookingSlot(now = new Date()): { readonly bookingDate: string; readonly bookingTime: string } {
+  const todayValue = toLocalDateValue(now);
+  const earliestToday = getEarliestBookingMinutes(todayValue, now);
+  if (earliestToday !== null) {
+    return { bookingDate: todayValue, bookingTime: formatTimeValue(earliestToday) };
+  }
+  const nextDate = new Date(now);
+  nextDate.setDate(now.getDate() + 1);
+  return { bookingDate: toLocalDateValue(nextDate), bookingTime: formatTimeValue(BOOKING_START_MINUTES) };
+}
+
+function getBookingTimeValidationMessage(bookingDate: string, bookingTime: string, now = new Date()): string | null {
+  const parsedMinutes = parseTimeValue(bookingTime);
+  if (parsedMinutes === null || parsedMinutes < BOOKING_START_MINUTES || parsedMinutes > BOOKING_END_MINUTES) {
+    return 'Vui lòng chọn giờ đặt số trong khung 06:00 - 20:55.';
+  }
+  const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+  if (earliestMinutes !== null && bookingDate === toLocalDateValue(now) && parsedMinutes < earliestMinutes) {
+    return 'Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.';
+  }
+  return null;
+}
+
+function isBookingTimeValid(bookingDate: string, bookingTime: string, now = new Date()): boolean {
+  return getBookingTimeValidationMessage(bookingDate, bookingTime, now) === null;
+}
+
+function clampBookingSelection(bookingDate: string, bookingTime: string, now = new Date()): { readonly bookingDate: string; readonly bookingTime: string } {
+  const defaultSlot = getNextBookingSlot(now);
+  const parsedMinutes = parseTimeValue(bookingTime);
+
+  if (parsedMinutes === null) {
+    return bookingDate === defaultSlot.bookingDate
+      ? defaultSlot
+      : { bookingDate, bookingTime: formatTimeValue(BOOKING_START_MINUTES) };
+  }
+
+  if (bookingDate === toLocalDateValue(now)) {
+    const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+    if (earliestMinutes === null) {
+      return defaultSlot;
+    }
+    const clampedMinutes = Math.min(BOOKING_END_MINUTES, Math.max(earliestMinutes, parsedMinutes));
+    return { bookingDate, bookingTime: formatTimeValue(clampedMinutes) };
+  }
+
+  const clampedMinutes = Math.min(BOOKING_END_MINUTES, Math.max(BOOKING_START_MINUTES, parsedMinutes));
+  return { bookingDate, bookingTime: formatTimeValue(clampedMinutes) };
+}
+
+function getMinBookingTime(bookingDate: string, now = new Date()): string {
+  const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+  if (earliestMinutes === null) {
+    return formatTimeValue(BOOKING_END_MINUTES);
+  }
+  return formatTimeValue(earliestMinutes);
 }
 
 function mapLocation(dto: QmsLocationDto): LocationModel {
@@ -256,6 +318,21 @@ function ErrorBanner({ error, onRetry }: { readonly error: UiError; readonly onR
   );
 }
 
+function BookingToast({
+  message,
+  onClose,
+}: {
+  readonly message: string;
+  readonly onClose: () => void;
+}) {
+  return (
+    <section className="booking-toast" role="alert" aria-live="assertive">
+      <p>{message}</p>
+      <button type="button" className="booking-toast-close" onClick={onClose}>Đóng</button>
+    </section>
+  );
+}
+
 function LoadingState({ label }: { readonly label: string }) {
   return <section className="loading-card" role="status" aria-live="polite"><p>{label}</p></section>;
 }
@@ -305,6 +382,7 @@ function BookingScreen({
   cancellingBooking,
   areaError,
   serviceError,
+  bookingToastMessage,
   onBack,
   onSelectArea,
   onSelectService,
@@ -312,6 +390,7 @@ function BookingScreen({
   onBookingDateChange,
   onBookingTimeChange,
   onCancelActiveBooking,
+  onDismissBookingToast,
   onSubmit,
   onRetry,
 }: {
@@ -330,6 +409,7 @@ function BookingScreen({
   readonly cancellingBooking: boolean;
   readonly areaError: UiError | null;
   readonly serviceError: UiError | null;
+  readonly bookingToastMessage: string | null;
   readonly onBack: () => void;
   readonly onSelectArea: (areaId: string) => void;
   readonly onSelectService: (serviceId: string) => void;
@@ -337,6 +417,7 @@ function BookingScreen({
   readonly onBookingDateChange: (value: string) => void;
   readonly onBookingTimeChange: (value: string) => void;
   readonly onCancelActiveBooking: () => void;
+  readonly onDismissBookingToast: () => void;
   readonly onSubmit: () => void;
   readonly onRetry: () => void;
 }) {
@@ -344,21 +425,45 @@ function BookingScreen({
   const minBookingTime = getMinBookingTime(bookingDate);
   const bookingTimeValid = isBookingTimeValid(bookingDate, bookingTime);
   const [timePickerMode, setTimePickerMode] = useState<TimePickerMode>('select');
-  const [selectedHour = '00', selectedMinute = '00'] = bookingTime.split(':');
-  const hourOptions = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'));
-  const minuteOptions = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
+  const [selectedHour = '06', selectedMinute = '00'] = bookingTime.split(':');
+  const earliestMinutes = getEarliestBookingMinutes(bookingDate, today);
+  const hourOptions = Array.from({ length: BOOKING_END_HOUR - BOOKING_START_HOUR + 1 }, (_, index) => String(BOOKING_START_HOUR + index).padStart(2, '0'));
+  const minuteOptions = Array.from({ length: 60 / BOOKING_TIME_STEP_MINUTES }, (_, index) => String(index * BOOKING_TIME_STEP_MINUTES).padStart(2, '0'));
   const dateChoices = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today);
     date.setDate(today.getDate() + index);
     return date;
   });
 
+  const getAllowedMinutesForHour = (hourText: string): readonly string[] => {
+    const hour = Number.parseInt(hourText, 10);
+    return minuteOptions.filter((minuteText) => {
+      const minute = Number.parseInt(minuteText, 10);
+      const totalMinutes = (hour * 60) + minute;
+      if (totalMinutes < BOOKING_START_MINUTES || totalMinutes > BOOKING_END_MINUTES) {
+        return false;
+      }
+      if (earliestMinutes !== null && bookingDate === toLocalDateValue(today) && totalMinutes < earliestMinutes) {
+        return false;
+      }
+      return true;
+    });
+  };
+
   const handleSelectHour = (nextHour: string): void => {
-    onBookingTimeChange(`${nextHour}:${selectedMinute}`);
+    const allowedMinutes = getAllowedMinutesForHour(nextHour);
+    onBookingTimeChange(`${nextHour}:${allowedMinutes.includes(selectedMinute) ? selectedMinute : (allowedMinutes[0] ?? '00')}`);
   };
 
   const handleSelectMinute = (nextMinute: string): void => {
     onBookingTimeChange(`${selectedHour}:${nextMinute}`);
+  };
+
+  const handleNativeTimeKeyDown = (event: { readonly key: string; preventDefault: () => void }): void => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      onSubmit();
+    }
   };
 
   return (
@@ -435,6 +540,7 @@ function BookingScreen({
             );
           })}
         </div>
+        {bookingToastMessage === null ? null : <BookingToast message={bookingToastMessage} onClose={onDismissBookingToast} />}
         <label htmlFor="booking-time">Giờ đặt số</label>
         {timePickerMode === 'select' ? (
           <div className="time-picker-card">
@@ -443,7 +549,7 @@ function BookingScreen({
                 <span>Giờ</span>
                 <select id="booking-hour" value={selectedHour} onChange={(event) => handleSelectHour(event.target.value)}>
                   {hourOptions.map((hour) => (
-                    <option key={hour} value={hour}>{hour}</option>
+                    <option key={hour} value={hour} disabled={getAllowedMinutesForHour(hour).length === 0}>{hour}</option>
                   ))}
                 </select>
               </label>
@@ -452,19 +558,18 @@ function BookingScreen({
                 <span>Phút</span>
                 <select id="booking-minute" value={selectedMinute} onChange={(event) => handleSelectMinute(event.target.value)}>
                   {minuteOptions.map((minute) => (
-                    <option key={minute} value={minute}>{minute}</option>
+                    <option key={minute} value={minute} disabled={!getAllowedMinutesForHour(selectedHour).includes(minute)}>{minute}</option>
                   ))}
                 </select>
               </label>
             </div>
           </div>
         ) : (
-          <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} onChange={(event) => onBookingTimeChange(event.target.value)} />
+          <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} max="20:55" step={300} onChange={(event) => onBookingTimeChange(event.target.value)} onKeyDown={handleNativeTimeKeyDown} />
         )}
         <button type="button" className="time-picker-toggle" onClick={() => setTimePickerMode((current) => (current === 'select' ? 'native' : 'select'))}>
           {timePickerMode === 'select' ? 'Đổi kiểu chọn giờ' : 'Đổi kiểu chọn giờ (về chọn nhanh)'}
         </button>
-        {!hasText(bookingTime) || bookingTimeValid ? null : <p className="field-hint error-text">Vui lòng chọn giờ hiện tại hoặc muộn hơn cho ngày hôm nay.</p>}
       </section>
 
       {activeBooking === null ? null : (
@@ -712,8 +817,9 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [selectedAreaId, setSelectedAreaId] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [fullName, setFullName] = useState('');
-  const [bookingDate, setBookingDate] = useState(() => toLocalDateValue(new Date()));
-  const [bookingTime, setBookingTime] = useState(() => getCurrentTimeValue());
+  const [bookingDate, setBookingDate] = useState(() => getNextBookingSlot().bookingDate);
+  const [bookingTime, setBookingTime] = useState(() => getNextBookingSlot().bookingTime);
+  const [bookingToastMessage, setBookingToastMessage] = useState<string | null>(null);
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -761,11 +867,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const loadAreas = useCallback(async (location: LocationModel) => {
     setLoading('areas');
     setError(null);
+    const nextSlot = getNextBookingSlot();
     setSelectedLocation(location);
     setSelectedAreaId('');
     setSelectedServiceId('');
-    setBookingDate(toLocalDateValue(new Date()));
-    setBookingTime(getCurrentTimeValue());
+    setBookingDate(nextSlot.bookingDate);
+    setBookingTime(nextSlot.bookingTime);
+    setBookingToastMessage(null);
     setLocationActiveBooking(null);
     setAreas([]);
     setServices([]);
@@ -956,7 +1064,22 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       clearAbortController(queueController);
       setQueueSyncMessage(null);
     }
+    if (screen !== 'booking') {
+      setBookingToastMessage(null);
+    }
   }, [screen]);
+
+  useEffect(() => {
+    if (bookingToastMessage === null) {
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setBookingToastMessage(null);
+    }, 4000);
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [bookingToastMessage]);
 
   useAutoRefresh(screen === 'history' && selectedLocation !== null, BOOKING_POLL_INTERVAL_MS, () => {
     if (selectedLocation !== null) {
@@ -971,12 +1094,18 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   });
 
   const createBooking = useCallback(async () => {
+    const validationMessage = getBookingTimeValidationMessage(bookingDate, bookingTime);
+    if (validationMessage !== null) {
+      setBookingToastMessage(validationMessage);
+      return;
+    }
     if (bookingInFlight.current || selectedLocation === null || locationActiveBooking !== null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate) || !hasText(bookingTime)) {
       return;
     }
     bookingInFlight.current = true;
     setLoading('booking');
     setError(null);
+    setBookingToastMessage(null);
     try {
       const booking = await api.createBooking({
         locationId: selectedLocation.id,
@@ -991,7 +1120,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       setBookingHistory((current) => [booking, ...current.filter((item) => item.ticketId !== booking.ticketId)]);
       navigate('current-booking');
     } catch (caught) {
-      setError(mapApiError(caught, 'booking'));
+      setBookingToastMessage(mapApiError(caught, 'booking').message);
     } finally {
       bookingInFlight.current = false;
       setLoading(null);
@@ -1046,13 +1175,20 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   }, [api, currentBooking, locationActiveBooking]);
 
   const handleBookingDateChange = useCallback((value: string) => {
-    setBookingDate(value);
-    setBookingTime((current) => clampBookingTimeForDate(value, current));
-  }, []);
+    const nextSelection = clampBookingSelection(value, bookingTime);
+    setBookingDate(nextSelection.bookingDate);
+    setBookingTime(nextSelection.bookingTime);
+    if (isBookingTimeValid(nextSelection.bookingDate, nextSelection.bookingTime)) {
+      setBookingToastMessage(null);
+    }
+  }, [bookingTime]);
 
   const handleBookingTimeChange = useCallback((value: string) => {
     setBookingTime(value);
-  }, []);
+    if (isBookingTimeValid(bookingDate, value)) {
+      setBookingToastMessage(null);
+    }
+  }, [bookingDate]);
 
   const retry = useCallback(() => {
     if (error === null) {
@@ -1096,7 +1232,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           {runtimeMessage}
         </section>
       )}
-      {error !== null && error.retryTarget !== 'areas' && error.retryTarget !== 'services'
+      {error !== null && error.retryTarget !== 'areas' && error.retryTarget !== 'services' && error.retryTarget !== 'booking'
         ? <ErrorBanner error={error} onRetry={retry} />
         : null}
       {screen === 'home' ? (
@@ -1159,6 +1295,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           cancellingBooking={loading === 'booking-detail'}
           areaError={error?.retryTarget === 'areas' ? error : null}
           serviceError={error?.retryTarget === 'services' ? error : null}
+          bookingToastMessage={bookingToastMessage}
           onBack={() => setScreen('locations')}
           onSelectArea={(areaId) => void loadServices(areaId)}
           onSelectService={(serviceId) => setSelectedServiceId(serviceId)}
@@ -1166,6 +1303,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onBookingDateChange={handleBookingDateChange}
           onBookingTimeChange={handleBookingTimeChange}
           onCancelActiveBooking={() => void cancelLocationActiveBooking()}
+          onDismissBookingToast={() => setBookingToastMessage(null)}
           onSubmit={() => void createBooking()}
           onRetry={retry}
         />

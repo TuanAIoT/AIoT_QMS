@@ -152,6 +152,23 @@ function toLocalDateValue(date: Date): string {
   return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
+const BOOKING_START_MINUTES = 6 * 60;
+const BOOKING_END_MINUTES = (20 * 60) + 55;
+const BOOKING_TIME_STEP_MINUTES = 5;
+const BOOKING_LEAD_MINUTES = 5;
+
+function parseTimeToMinutes(bookingTime: string): number {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingTime không hợp lệ.');
+  }
+  const [hourText, minuteText] = bookingTime.split(':');
+  return (Number.parseInt(hourText ?? '', 10) * 60) + Number.parseInt(minuteText ?? '', 10);
+}
+
+function roundUpToStep(totalMinutes: number, stepMinutes: number): number {
+  return Math.ceil(totalMinutes / stepMinutes) * stepMinutes;
+}
+
 function isActiveStatus(status: ZaloQmsTicketStatus): boolean {
   return status === 'WAITING' || status === 'CALLED' || status === 'SERVING';
 }
@@ -206,6 +223,21 @@ function parseBookingDateTime(bookingDate: string, bookingTime: string): number 
     throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingDate hoặc bookingTime không hợp lệ.');
   }
   return date.getTime();
+}
+
+function validateBookingWindow(bookingDate: string, bookingTime: string): void {
+  const requestedMinutes = parseTimeToMinutes(bookingTime);
+  if (requestedMinutes < BOOKING_START_MINUTES || requestedMinutes > BOOKING_END_MINUTES || requestedMinutes % BOOKING_TIME_STEP_MINUTES !== 0) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn giờ đặt số trong khung 06:00 - 20:55.');
+  }
+  if (bookingDate === toLocalDateValue(new Date())) {
+    const now = new Date();
+    const minimumMinutes = roundUpToStep((now.getHours() * 60) + now.getMinutes() + BOOKING_LEAD_MINUTES, BOOKING_TIME_STEP_MINUTES);
+    const requestedAt = parseBookingDateTime(bookingDate, bookingTime);
+    if (requestedMinutes < minimumMinutes || requestedAt < Date.now()) {
+      throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.');
+    }
+  }
 }
 
 interface StoredCounter {
@@ -286,6 +318,7 @@ export class MockZaloQmsState {
     const area = areaById(areaId);
     const service = serviceById(serviceId);
     parseBookingDateTime(bookingDate, bookingTime);
+    validateBookingWindow(bookingDate, bookingTime);
     if (bookingDate === toLocalDateValue(new Date())) {
       const requestedAt = parseBookingDateTime(bookingDate, bookingTime);
       if (requestedAt < Date.now()) {

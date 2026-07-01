@@ -517,6 +517,34 @@ select {
   box-shadow: none;
 }
 
+.booking-toast {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 4px;
+  border: 1px solid #f7c9b9;
+  border-radius: 18px;
+  padding: 14px;
+  color: #7a271a;
+  background: #fff7ed;
+  box-shadow: 0 10px 24px rgb(154 52 18 / 12%);
+}
+
+.booking-toast p {
+  margin: 0;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.booking-toast-close {
+  width: fit-content;
+  min-width: 88px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  color: #9a3412;
+  background: rgb(154 52 18 / 10%);
+  box-shadow: none;
+}
+
 .warning-card {
   border: 1px solid #ffd9b8;
   background: #fff7ed;
