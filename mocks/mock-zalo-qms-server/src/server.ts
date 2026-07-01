@@ -222,6 +222,12 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
         return;
       }
 
+      const documentsMatch = url.pathname.match(/^\/api\/zalo\/locations\/([^/]+)\/documents$/);
+      if (method === 'GET' && documentsMatch?.[1] !== undefined) {
+        this.sendSuccess(response, this.state.listDocuments(parseTicketId(documentsMatch[1])));
+        return;
+      }
+
       if (method === 'GET' && url.pathname === '/api/zalo/services') {
         const locationId = url.searchParams.get('locationId');
         if (locationId === null) {
@@ -300,6 +306,15 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
         const raw = await readJson(request);
         const locationId = isRecord(raw) && Object.keys(raw).length === 0 ? undefined : requireOptionalLocationId(raw);
         this.sendSuccess(response, { ticket: this.state.callNext(locationId) });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/zalo/dev/complete-current') {
+        const locationId = requireOptionalLocationId(await readJson(request));
+        if (locationId === undefined) {
+          throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'locationId không hợp lệ.');
+        }
+        this.sendSuccess(response, { ticket: this.state.completeCurrent(locationId) });
         return;
       }
 

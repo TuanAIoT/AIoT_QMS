@@ -28,6 +28,11 @@ async function readZaloSystemInfo(): Promise<unknown> {
   return sdkModule.getSystemInfo();
 }
 
+async function loadZaloApis(): Promise<unknown> {
+  const moduleName = 'zmp-sdk/apis';
+  return import(/* @vite-ignore */ moduleName);
+}
+
 export function isBrowserDevelopmentEnabled(
   isDevelopment: boolean,
   configuredValue: string | undefined,
@@ -90,6 +95,29 @@ export async function initializeZaloRuntime(
   }
 
   return { phase: 'unsupported' };
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (url.trim().length === 0) {
+    return;
+  }
+  try {
+    const sdkModule = await loadZaloApis();
+    if (isRecord(sdkModule) && typeof sdkModule.openWebview === 'function') {
+      await sdkModule.openWebview({ url });
+      return;
+    }
+  } catch {
+    // Fallback below for browser development or unsupported Zalo bridge.
+  }
+
+  if (typeof window.open === 'function') {
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (opened !== null) {
+      return;
+    }
+  }
+  window.location.href = url;
 }
 
 export function getRuntimeConfig(): ZaloRuntimeConfig {

@@ -63,6 +63,7 @@ export type ZaloQmsCounterStatus = 'OPEN' | 'CLOSED';
 export type ZaloQmsNotificationChannel = 'MOCK_ZALO';
 export type ZaloQmsNotificationStatus = 'SENT';
 export type ZaloQmsNotificationReason = 'NEAR_TURN' | 'CALLED';
+export type ZaloQmsDocumentType = 'LINK' | 'PDF' | 'TEXT';
 
 export interface ZaloQmsTicket {
   readonly ticketId: string;
@@ -125,6 +126,16 @@ export interface ZaloQmsNotificationLog {
   readonly reason: ZaloQmsNotificationReason;
 }
 
+export interface ZaloQmsLocationDocument {
+  readonly documentId: string;
+  readonly title: string;
+  readonly description: string | null;
+  readonly documentType: ZaloQmsDocumentType;
+  readonly url: string | null;
+  readonly content: string | null;
+  readonly updatedAt: string;
+}
+
 export class MockZaloQmsError extends Error {
   constructor(
     readonly status: number,
@@ -144,6 +155,16 @@ interface StoredTicket extends ZaloQmsTicket {
 
 type StoredNotificationLog = ZaloQmsNotificationLog;
 
+const ZALO_QMS_DOCUMENTS_BY_LOCATION: Readonly<Record<string, readonly ZaloQmsLocationDocument[]>> = {
+  'loc-cumta': [
+    { documentId: 'doc-land-1', title: 'Chuẩn bị hồ sơ đăng ký đất đai', description: 'Danh sách giấy tờ cần chuẩn bị khi đăng ký đất đai.', documentType: 'LINK', url: 'https://dichvucong.gov.vn/', content: null, updatedAt: '2026-07-01T00:00:00.000Z' },
+    { documentId: 'doc-birth-1', title: 'Biểu mẫu đăng ký khai sinh', description: 'Biểu mẫu tham khảo dùng khi đăng ký khai sinh.', documentType: 'TEXT', url: null, content: 'Chuẩn bị giấy chứng sinh, CCCD/định danh hợp lệ của cha mẹ và tờ khai đăng ký khai sinh theo mẫu.', updatedAt: '2026-07-01T00:00:00.000Z' },
+  ],
+  'loc-aiot': [
+    { documentId: 'doc-business-1', title: 'Hướng dẫn đăng ký doanh nghiệp', description: 'Các bước chuẩn bị hồ sơ đăng ký doanh nghiệp.', documentType: 'PDF', url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', content: null, updatedAt: '2026-07-01T00:00:00.000Z' },
+  ],
+};
+
 function toIso(offsetMinutes = 0): string {
   return new Date(Date.now() + offsetMinutes * 60_000).toISOString();
 }
@@ -155,7 +176,7 @@ function toLocalDateValue(date: Date): string {
 const BOOKING_START_MINUTES = 6 * 60;
 const BOOKING_END_MINUTES = (20 * 60) + 55;
 const BOOKING_TIME_STEP_MINUTES = 5;
-const BOOKING_LEAD_MINUTES = 5;
+const BOOKING_LEAD_MINUTES = 0;
 
 function parseTimeToMinutes(bookingTime: string): number {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
@@ -205,12 +226,12 @@ function parseBookingDateTime(bookingDate: string, bookingTime: string): number 
     throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'bookingTime không hợp lệ.');
   }
   const [yearText, monthText, dayText] = bookingDate.split('-');
-  const [hourText, minuteText] = bookingTime.split(':');
   const year = Number.parseInt(yearText ?? '', 10);
   const month = Number.parseInt(monthText ?? '', 10);
   const day = Number.parseInt(dayText ?? '', 10);
-  const hour = Number.parseInt(hourText ?? '', 10);
-  const minute = Number.parseInt(minuteText ?? '', 10);
+  const parsedMinutes = parseTimeToMinutes(bookingTime);
+  const hour = Math.floor(parsedMinutes / 60);
+  const minute = parsedMinutes % 60;
   const date = new Date(year, month - 1, day, hour, minute, 0, 0);
   if (
     Number.isNaN(date.getTime()) ||
@@ -236,6 +257,31 @@ function validateBookingWindow(bookingDate: string, bookingTime: string): void {
     const requestedAt = parseBookingDateTime(bookingDate, bookingTime);
     if (requestedMinutes < minimumMinutes || requestedAt < Date.now()) {
       throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.');
+    }
+  }
+}
+void validateBookingWindow;
+
+function validateBookingWindowV2(bookingDate: string, bookingTime: string): void {
+  const requestedMinutes = parseTimeToMinutes(bookingTime);
+  if (
+    requestedMinutes < BOOKING_START_MINUTES ||
+    requestedMinutes > BOOKING_END_MINUTES ||
+    requestedMinutes % BOOKING_TIME_STEP_MINUTES !== 0
+  ) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn giờ đặt số trong khung 06:00 - 20:55.');
+  }
+
+  const todayValue = toLocalDateValue(new Date());
+  if (bookingDate < todayValue) {
+    throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn ngày đặt số từ hôm nay trở đi.');
+  }
+
+  if (bookingDate === todayValue) {
+    const now = new Date();
+    const minimumMinutes = roundUpToStep((now.getHours() * 60) + now.getMinutes() + BOOKING_LEAD_MINUTES, BOOKING_TIME_STEP_MINUTES);
+    if (requestedMinutes < minimumMinutes) {
+      throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Vui lòng chọn thời gian từ thời điểm hiện tại trở đi theo mốc 5 phút.');
     }
   }
 }
@@ -305,6 +351,11 @@ export class MockZaloQmsState {
     );
   }
 
+  listDocuments(locationId: string): readonly ZaloQmsLocationDocument[] {
+    locationById(locationId);
+    return (ZALO_QMS_DOCUMENTS_BY_LOCATION[locationId] ?? []).map((document) => ({ ...document }));
+  }
+
   createBooking(
     mockUserId: string,
     locationId: string,
@@ -318,13 +369,7 @@ export class MockZaloQmsState {
     const area = areaById(areaId);
     const service = serviceById(serviceId);
     parseBookingDateTime(bookingDate, bookingTime);
-    validateBookingWindow(bookingDate, bookingTime);
-    if (bookingDate === toLocalDateValue(new Date())) {
-      const requestedAt = parseBookingDateTime(bookingDate, bookingTime);
-      if (requestedAt < Date.now()) {
-        throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'Không thể đặt thời gian trong quá khứ cho ngày hôm nay.');
-      }
-    }
+    validateBookingWindowV2(bookingDate, bookingTime);
     if (service.locationId !== location.locationId || service.areaId !== area.areaId) {
       throw new MockZaloQmsError(409, 'SERVICE_MISMATCH', 'Dịch vụ không khớp với lĩnh vực hoặc đơn vị.');
     }
@@ -441,48 +486,52 @@ export class MockZaloQmsState {
   }
 
   callNext(locationId?: string): ZaloQmsTicket | null {
-    const changed = this.tickQueueSimulation(locationId);
-    const calledTickets = changed.filter((ticket) => ticket.status === 'SERVING');
-    for (const ticket of calledTickets) {
-      this.createNotificationIfNeeded(this.findTicket(ticket.ticketId), 'CALLED');
-      this.createNearTurnNotifications(ticket.locationId, ticket.ticketNumber);
-    }
-    return changed[0] ?? null;
-  }
-
-  tickQueueSimulation(locationId?: string): readonly ZaloQmsTicket[] {
-    const changed: ZaloQmsTicket[] = [];
-    const counters = [...this.countersByLocation.values()].flat().filter((counter) =>
-      locationId === undefined ? true : counter.locationId === locationId,
-    );
-    for (const counter of counters) {
-      if (counter.status !== 'OPEN') {
+    const targetCounters = [...this.countersByLocation.values()]
+      .flat()
+      .filter((counter) => (locationId === undefined ? true : counter.locationId === locationId))
+      .filter((counter) => counter.status === 'OPEN' && counter.currentTicketId === null);
+    for (const counter of targetCounters) {
+      const next = this.tickets.find((ticket) =>
+        ticket.locationId === counter.locationId && ticket.serviceId === counter.serviceId && ticket.status === 'WAITING',
+      );
+      if (next === undefined) {
         continue;
       }
-      if (counter.currentTicketId !== null) {
-        const current = this.tickets.find((ticket) => ticket.ticketId === counter.currentTicketId);
-        if (current !== undefined) {
-          current.status = 'COMPLETED';
-          current.canCancel = false;
-          current.updatedAt = toIso();
-          changed.push(this.toPublicTicket(current));
-        }
-        counter.currentTicketId = null;
-      } else {
-        const next = this.tickets.find((ticket) =>
-          ticket.locationId === counter.locationId && ticket.serviceId === counter.serviceId && ticket.status === 'WAITING',
-        );
-        if (next !== undefined) {
-          next.status = 'SERVING';
-          next.canCancel = false;
-          next.updatedAt = toIso();
-          counter.currentTicketId = next.ticketId;
-          changed.push(this.toPublicTicket(next));
-        }
-      }
+      next.status = 'SERVING';
+      next.canCancel = false;
+      next.updatedAt = toIso();
+      counter.currentTicketId = next.ticketId;
       counter.updatedAt = toIso();
+      this.createNotificationIfNeeded(next, 'CALLED');
+      this.createNearTurnNotifications(next.locationId, next.ticketNumber);
+      return this.toPublicTicket(next);
     }
-    return changed;
+    return null;
+  }
+
+  completeCurrent(locationId: string): ZaloQmsTicket | null {
+    locationById(locationId);
+    const counters = this.countersByLocation.get(locationId) ?? [];
+    for (const counter of counters) {
+      if (counter.currentTicketId === null) {
+        continue;
+      }
+      const current = this.tickets.find((ticket) => ticket.ticketId === counter.currentTicketId);
+      counter.currentTicketId = null;
+      counter.updatedAt = toIso();
+      if (current === undefined) {
+        continue;
+      }
+      current.status = 'COMPLETED';
+      current.canCancel = false;
+      current.updatedAt = toIso();
+      return this.toPublicTicket(current);
+    }
+    return null;
+  }
+
+  tickQueueSimulation(): readonly ZaloQmsTicket[] {
+    return [];
   }
 
   private findTicket(ticketId: string): StoredTicket {

@@ -192,9 +192,33 @@ describe('mock zalo qms server', () => {
     expect(JSON.stringify(queue.body)).not.toContain('qrPayload');
   });
 
-  it('validates bookingTime format, lead time and working-hour window', async () => {
+  it('returns stable location documents without exposing booking PII', async () => {
+    const documents = await request<{ readonly ok: true; readonly data: readonly { readonly documentId: string; readonly title: string; readonly documentType: string; readonly fullName?: string }[] }>('/api/zalo/locations/loc-cumta/documents');
+
+    expect(documents.status).toBe(200);
+    expect(documents.body.data.length).toBeGreaterThan(0);
+    expect(documents.body.data[0]?.documentId).toBe('doc-land-1');
+    expect(JSON.stringify(documents.body)).not.toContain('Nguyễn Văn A');
+    expect(JSON.stringify(documents.body)).not.toContain('fullName');
+  });
+
+  it('does not mutate queue state when queue-status is fetched repeatedly', async () => {
+    await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'queue-user' },
+      body: JSON.stringify(bookingBody({ bookingDate: getRelativeDate(1), bookingTime: '09:30' })),
+    });
+
+    const first = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly waitingCount: number; readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+    const second = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly waitingCount: number; readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+
+    expect(first.body.data.counters[0]?.waitingCount).toBe(second.body.data.counters[0]?.waitingCount);
+    expect(first.body.data.counters[0]?.currentTicket).toEqual(second.body.data.counters[0]?.currentTicket);
+  });
+
+  it('validates bookingTime format, 5-minute slots and working-hour window', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-07-01T09:22:00.000Z'));
+    vi.setSystemTime(new Date('2026-07-01T09:22:00'));
     const today = '2026-07-01';
     const invalidFormat = await request('/api/zalo/bookings', {
       method: 'POST',
@@ -202,7 +226,16 @@ describe('mock zalo qms server', () => {
     });
     const tooSoonToday = await request('/api/zalo/bookings', {
       method: 'POST',
+      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:20' })),
+    });
+    const exactRoundedTime = await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'rounded-user' },
       body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:25' })),
+    });
+    const invalidMinuteStep = await request('/api/zalo/bookings', {
+      method: 'POST',
+      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:27' })),
     });
     const outsideWorkingHours = await request('/api/zalo/bookings', {
       method: 'POST',
@@ -211,6 +244,8 @@ describe('mock zalo qms server', () => {
 
     expect(invalidFormat.status).toBe(400);
     expect(tooSoonToday.status).toBe(400);
+    expect(exactRoundedTime.status).toBe(201);
+    expect(invalidMinuteStep.status).toBe(400);
     expect(outsideWorkingHours.status).toBe(400);
   });
 
@@ -259,6 +294,7 @@ describe('mock zalo qms server', () => {
     expect(notifications.body.data).toHaveLength(4);
 
     await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
+    await request('/api/zalo/dev/complete-current', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
     await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
     await request('/api/zalo/dev/call-next', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
     const secondNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN' | 'CALLED' }[] }>('/api/zalo/dev/notifications');
@@ -285,15 +321,41 @@ describe('mock zalo qms server', () => {
     expect(afterReset.body.data).toEqual([]);
   });
 
-  it('keeps deterministic state transitions in MockZaloQmsState', () => {
+  it('completes the current ticket only through the manual dev endpoint', async () => {
+    await request('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'manual-user' },
+      body: JSON.stringify(bookingBody()),
+    });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+
+    const beforeComplete = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+    const completed = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly status: string } | null } }>('/api/zalo/dev/complete-current', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    const afterComplete = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+
+    expect(beforeComplete.body.data.counters[0]?.currentTicket?.ticketNumber).toBe('0001');
+    expect(completed.body.data.ticket?.status).toBe('COMPLETED');
+    expect(afterComplete.body.data.counters[0]?.currentTicket).toBeNull();
+  });
+
+  it('keeps queue transitions manual in MockZaloQmsState', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-29T10:00:00.000Z'));
     const state = new MockZaloQmsState();
     const ticket = state.createBooking('user-a', 'loc-cumta', 'area-justice', 'svc-justice-1', 'Người dùng thử', '2026-06-30', '09:30');
 
-    state.tickQueueSimulation('loc-cumta');
+    expect(state.getTicket(ticket.ticketId).status).toBe('WAITING');
+    state.tickQueueSimulation();
+    expect(state.getTicket(ticket.ticketId).status).toBe('WAITING');
+    state.callNext('loc-cumta');
     expect(state.getTicket(ticket.ticketId).status).toBe('SERVING');
-    state.tickQueueSimulation('loc-cumta');
+    state.completeCurrent('loc-cumta');
     expect(state.getTicket(ticket.ticketId).status).toBe('COMPLETED');
     expect(state.getCurrentBooking('user-a', 'loc-cumta')).toBeNull();
     expect(state.listHistory('user-a', 'loc-cumta').some((item) => item.ticketId === ticket.ticketId)).toBe(true);

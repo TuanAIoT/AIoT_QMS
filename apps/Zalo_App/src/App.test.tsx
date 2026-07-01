@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { APP_NAME, App, BOOKING_POLL_INTERVAL_MS, QUEUE_POLL_INTERVAL_MS } from './App';
 import { createQmsApiClient, QmsApiError } from './qms-api';
-import type { QmsBookingApiClient, QmsLocationDto, QmsQueueStatusDto, QmsServiceDto, QmsTicketDto } from './qms-api';
+import type { QmsBookingApiClient, QmsLocationDocumentDto, QmsLocationDto, QmsQueueStatusDto, QmsServiceDto, QmsTicketDto } from './qms-api';
+import * as runtimeModule from './runtime';
 
 const LOCATIONS: readonly QmsLocationDto[] = [
   { locationId: 'loc-001', locationName: 'TRUNG TÂM PHỤC VỤ HÀNH CHÍNH CÔNG XÃ CƯ MTA', address: '01 Đường Mô Phỏng, Xã Cư Mta' },
@@ -33,6 +34,27 @@ const SERVICES: readonly QmsServiceDto[] = [
     locationId: 'loc-001',
     description: 'Tiếp nhận hộ tịch',
     bookingEnabled: true,
+  },
+];
+
+const DOCUMENTS: readonly QmsLocationDocumentDto[] = [
+  {
+    documentId: 'doc-land-1',
+    title: 'Chuẩn bị hồ sơ đăng ký đất đai',
+    description: 'Danh sách giấy tờ cần chuẩn bị.',
+    documentType: 'LINK',
+    url: 'https://dichvucong.gov.vn/',
+    content: null,
+    updatedAt: '2026-07-01T00:00:00.000Z',
+  },
+  {
+    documentId: 'doc-birth-1',
+    title: 'Biểu mẫu đăng ký khai sinh',
+    description: 'Biểu mẫu tham khảo.',
+    documentType: 'TEXT',
+    url: null,
+    content: 'Chuẩn bị giấy chứng sinh và tờ khai theo mẫu.',
+    updatedAt: '2026-07-01T00:00:00.000Z',
   },
 ];
 
@@ -96,6 +118,7 @@ function createApi(overrides: Partial<QmsBookingApiClient> = {}): QmsBookingApiC
     getTicket: vi.fn(async () => createTicket()),
     cancelTicket: vi.fn(async () => createTicket({ status: 'CANCELLED', canCancel: false })),
     getQueueStatus: vi.fn(async () => createQueueStatus()),
+    getLocationDocuments: vi.fn(async () => DOCUMENTS),
     callNext: vi.fn(async () => ({ ticket: createTicket({ status: 'CALLED' }) })),
     resetDevelopmentData: vi.fn(async () => ({ reset: true as const })),
     ...overrides,
@@ -107,8 +130,7 @@ function formatTimeForTest(date: Date): string {
 }
 
 function getRoundedBookingTimeForTest(now = new Date()): string {
-  const futureMinutes = (now.getHours() * 60) + now.getMinutes() + 5;
-  const roundedMinutes = Math.ceil(futureMinutes / 5) * 5;
+  const roundedMinutes = Math.ceil(((now.getHours() * 60) + now.getMinutes()) / 5) * 5;
   const roundedDate = new Date(now);
   roundedDate.setHours(Math.floor(roundedMinutes / 60), roundedMinutes % 60, 0, 0);
   return formatTimeForTest(roundedDate);
@@ -193,7 +215,18 @@ describe('Zalo App booking flow', () => {
     await waitFor(() => expect(api.getLocations).toHaveBeenCalledTimes(1));
   });
 
-  it('defaults bookingTime to now plus 5 minutes rounded to the next 5-minute slot and submits HH:mm', async () => {
+  it('opens aiots.vn and dichvucong.gov.vn via the external link helper', async () => {
+    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue();
+    renderApp(createApi());
+
+    fireEvent.click(await screen.findByRole('button', { name: 'https://aiots.vn' }));
+    fireEvent.click(screen.getByRole('button', { name: /Cổng dịch vụ công quốc gia/ }));
+
+    expect(openExternalUrl).toHaveBeenNthCalledWith(1, 'https://aiots.vn');
+    expect(openExternalUrl).toHaveBeenNthCalledWith(2, 'https://dichvucong.gov.vn/');
+  });
+
+  it('defaults bookingTime to the current time rounded to the next 5-minute slot and submits HH:mm', async () => {
     const api = createApi({
       getCurrentBooking: vi.fn(async () => null),
     });
@@ -227,6 +260,17 @@ describe('Zalo App booking flow', () => {
     }, expect.any(AbortSignal));
   });
 
+  it('keeps the same time when the current moment is already on a 5-minute slot', async () => {
+    mockCurrentDate('2026-07-01T13:40:00');
+    renderApp(createApi({ getCurrentBooking: vi.fn(async () => null) }));
+
+    await openBookingForm();
+    await selectAreaAndService();
+
+    expect((screen.getByLabelText('Giờ') as HTMLSelectElement).value).toBe('13');
+    expect((screen.getByLabelText('Phút') as HTMLSelectElement).value).toBe('40');
+  });
+
   it('renders the toggle and switches to native time input mode', async () => {
     renderApp(createApi({ getCurrentBooking: vi.fn(async () => null) }));
 
@@ -253,7 +297,7 @@ describe('Zalo App booking flow', () => {
     expect(minuteOptions).toEqual(['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55']);
   });
 
-  it('shows a toast for invalid booking time and clears it after choosing a valid time', async () => {
+  it('shows a confirmation modal for invalid booking time and applies the suggested slot', async () => {
     const api = createApi({
       getCurrentBooking: vi.fn(async () => null),
     });
@@ -269,10 +313,11 @@ describe('Zalo App booking flow', () => {
     fireEvent.keyDown(nativeInput, { key: 'Enter', code: 'Enter' });
 
     await flushAsyncWork();
-    expect(screen.getByRole('alert').textContent).toContain('Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.');
-    fireEvent.change(nativeInput, { target: { value: '09:30' } });
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    expect(screen.getByText(/Thời gian đã chọn không hợp lệ/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dùng giờ đề xuất' }));
     await flushAsyncWork();
-    expect(screen.queryByText('Vui lòng chọn thời gian sau thời điểm hiện tại ít nhất 5 phút.')).toBeNull();
+    expect((screen.getByLabelText('Giờ đặt số') as HTMLInputElement).value).toBe('09:25');
     expect(api.createBooking).not.toHaveBeenCalled();
   });
 
@@ -374,6 +419,23 @@ describe('Zalo App booking flow', () => {
     expect(locationCards.length).toBeGreaterThanOrEqual(10);
     expect(document.body.textContent).toContain(LOCATIONS[10]!.locationName);
     expect(locationCards.every((button) => !button.className.match(/break-all/i))).toBe(true);
+  });
+
+  it('loads location documents and opens link documents through the helper', async () => {
+    const api = createApi();
+    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue();
+    renderApp(api);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Xem tài liệu của đơn vị/ }));
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(LOCATIONS[0]!.locationName) }));
+
+    expect(await screen.findByText('Chuẩn bị hồ sơ đăng ký đất đai')).toBeTruthy();
+    expect(screen.getByText('Biểu mẫu đăng ký khai sinh')).toBeTruthy();
+    expect(screen.getByText(/Chuẩn bị giấy chứng sinh/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mở tài liệu' }));
+
+    await waitFor(() => expect(api.getLocationDocuments).toHaveBeenCalledWith('loc-001', expect.any(AbortSignal)));
+    expect(openExternalUrl).toHaveBeenCalledWith('https://dichvucong.gov.vn/');
   });
 
   it('keeps the selected location hero visible only once on the booking screen', async () => {

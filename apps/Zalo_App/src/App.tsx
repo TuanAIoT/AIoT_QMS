@@ -5,13 +5,14 @@ import {
   QmsApiError,
   type QmsAreaDto,
   type QmsBookingApiClient,
+  type QmsLocationDocumentDto,
   type QmsLocationDto,
   type QmsQueueStatusDto,
   type QmsServiceDto,
   type QmsTicketDto,
 } from './qms-api';
 import QRCode from './qrcode';
-import { getRuntimeConfig, initializeZaloRuntime, type ZaloRuntimeState } from './runtime';
+import { getRuntimeConfig, initializeZaloRuntime, openExternalUrl, type ZaloRuntimeState } from './runtime';
 import './styles.css';
 
 export const APP_NAME = 'AIoT JSC QMS';
@@ -25,8 +26,8 @@ export const ORGANIZATION_ADDRESS = 'VPGD: Số A21-TT9 Đường Foresa 1 KĐT 
 export const QUEUE_POLL_INTERVAL_MS = 3_000;
 export const BOOKING_POLL_INTERVAL_MS = 5_000;
 
-type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue';
-type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | null;
+type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue' | 'documents-locations' | 'documents';
+type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | 'documents' | null;
 type RetryTarget = Exclude<LoadingTarget, null>;
 type RefreshMode = 'initial' | 'background';
 type TimePickerMode = 'select' | 'native';
@@ -54,6 +55,22 @@ interface ServiceModel {
   readonly code: string;
   readonly areaId: string;
   readonly description: string | null;
+}
+
+interface LocationDocumentModel {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string | null;
+  readonly documentType: 'LINK' | 'PDF' | 'TEXT';
+  readonly url: string | null;
+  readonly content: string | null;
+  readonly updatedAt: string;
+}
+
+interface BookingSuggestionState {
+  readonly message: string;
+  readonly suggestedDate: string;
+  readonly suggestedTime: string;
 }
 
 interface AppProps {
@@ -88,7 +105,7 @@ const BOOKING_START_HOUR = 6;
 const BOOKING_END_HOUR = 20;
 const BOOKING_END_MINUTE = 55;
 const BOOKING_TIME_STEP_MINUTES = 5;
-const BOOKING_LEAD_MINUTES = 5;
+const BOOKING_LEAD_MINUTES = 0;
 const BOOKING_START_MINUTES = BOOKING_START_HOUR * 60;
 const BOOKING_END_MINUTES = (BOOKING_END_HOUR * 60) + BOOKING_END_MINUTE;
 
@@ -145,6 +162,36 @@ function getBookingTimeValidationMessage(bookingDate: string, bookingTime: strin
 function isBookingTimeValid(bookingDate: string, bookingTime: string, now = new Date()): boolean {
   return getBookingTimeValidationMessage(bookingDate, bookingTime, now) === null;
 }
+void isBookingTimeValid;
+
+function getStrictBookingTimeValidationMessage(bookingDate: string, bookingTime: string, now = new Date()): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
+    return 'Vui lòng chọn ngày đặt số hợp lệ.';
+  }
+  const requestedDate = new Date(`${bookingDate}T00:00:00`);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (Number.isNaN(requestedDate.getTime()) || requestedDate < today) {
+    return 'Vui lòng chọn ngày đặt số từ hôm nay trở đi.';
+  }
+  const parsedMinutes = parseTimeValue(bookingTime);
+  if (
+    parsedMinutes === null ||
+    parsedMinutes < BOOKING_START_MINUTES ||
+    parsedMinutes > BOOKING_END_MINUTES ||
+    parsedMinutes % BOOKING_TIME_STEP_MINUTES !== 0
+  ) {
+    return 'Vui lòng chọn giờ đặt số trong khung 06:00 - 20:55.';
+  }
+  const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+  if (earliestMinutes !== null && bookingDate === toLocalDateValue(now) && parsedMinutes < earliestMinutes) {
+    return 'Vui lòng chọn thời gian từ thời điểm hiện tại trở đi theo mốc 5 phút.';
+  }
+  return null;
+}
+
+function isStrictBookingTimeValid(bookingDate: string, bookingTime: string, now = new Date()): boolean {
+  return getStrictBookingTimeValidationMessage(bookingDate, bookingTime, now) === null;
+}
 
 function clampBookingSelection(bookingDate: string, bookingTime: string, now = new Date()): { readonly bookingDate: string; readonly bookingTime: string } {
   const defaultSlot = getNextBookingSlot(now);
@@ -175,6 +222,85 @@ function getMinBookingTime(bookingDate: string, now = new Date()): string {
     return formatTimeValue(BOOKING_END_MINUTES);
   }
   return formatTimeValue(earliestMinutes);
+}
+
+function formatBookingSuggestionDate(bookingDate: string): string {
+  const [year, month, day] = bookingDate.split('-');
+  if (year === undefined || month === undefined || day === undefined) {
+    return bookingDate;
+  }
+  return `${day}/${month}`;
+}
+
+function getSuggestedBookingSlot(
+  bookingDate: string,
+  bookingTime: string,
+  now = new Date(),
+): { readonly bookingDate: string; readonly bookingTime: string } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
+    return getNextBookingSlot(now);
+  }
+
+  const requestedDate = new Date(`${bookingDate}T00:00:00`);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (Number.isNaN(requestedDate.getTime()) || requestedDate < today) {
+    return getNextBookingSlot(now);
+  }
+
+  const parsedMinutes = parseTimeValue(bookingTime);
+  if (parsedMinutes === null) {
+    const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+    return earliestMinutes === null
+      ? getNextBookingSlot(now)
+      : { bookingDate, bookingTime: formatTimeValue(earliestMinutes) };
+  }
+
+  const roundedMinutes = Math.min(
+    BOOKING_END_MINUTES,
+    Math.max(BOOKING_START_MINUTES, roundUpToStep(parsedMinutes, BOOKING_TIME_STEP_MINUTES)),
+  );
+  const earliestMinutes = getEarliestBookingMinutes(bookingDate, now);
+  if (earliestMinutes === null) {
+    return getNextBookingSlot(now);
+  }
+
+  return {
+    bookingDate,
+    bookingTime: formatTimeValue(
+      bookingDate === toLocalDateValue(now) ? Math.max(roundedMinutes, earliestMinutes) : roundedMinutes,
+    ),
+  };
+}
+
+function buildBookingSuggestionState(
+  bookingDate: string,
+  bookingTime: string,
+  now = new Date(),
+): BookingSuggestionState | null {
+  if (getBookingTimeValidationMessage(bookingDate, bookingTime, now) === null) {
+    return null;
+  }
+  const suggestion = getSuggestedBookingSlot(bookingDate, bookingTime, now);
+  if (suggestion === null) {
+    return null;
+  }
+  return {
+    message: `Thời gian đã chọn không hợp lệ. Bạn có muốn chuyển sang ${suggestion.bookingTime} ngày ${formatBookingSuggestionDate(suggestion.bookingDate)} không?`,
+    suggestedDate: suggestion.bookingDate,
+    suggestedTime: suggestion.bookingTime,
+  };
+}
+
+function mapLocationDocument(dto: QmsLocationDocumentDto): LocationDocumentModel {
+  return {
+    id: dto.documentId,
+    title: dto.title,
+    description: dto.description,
+    documentType: dto.documentType,
+    url: dto.url,
+    content: dto.content,
+    updatedAt: dto.updatedAt,
+  };
 }
 
 function mapLocation(dto: QmsLocationDto): LocationModel {
@@ -280,7 +406,56 @@ function HomeBanner({ onGoBooking, onGoHistory, onGoQueue }: { readonly onGoBook
             <p>Hotline/Zalo:{' '}{ORGANIZATION_HOTLINES.map((phone, index) => <span key={phone}>{index > 0 ? ' | ' : ''}<a className="plain-contact-link" href={`tel:${phone.replace(/\s+/g, '')}`}>{phone}</a></span>)}</p>
             <p>{ORGANIZATION_ADDRESS}</p>
           </div>
-          <img className="company-logo" src="/aiot-logo-placeholder.svg" alt="Logo AIoT" />
+          <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
+        </article>
+      </section>
+    </section>
+  );
+}
+void HomeBanner;
+
+function HomeBannerV2({
+  onGoBooking,
+  onGoHistory,
+  onGoQueue,
+  onGoDocuments,
+  onOpenNationalPortal,
+  onOpenWebsite,
+}: {
+  readonly onGoBooking: () => void;
+  readonly onGoHistory: () => void;
+  readonly onGoQueue: () => void;
+  readonly onGoDocuments: () => void;
+  readonly onOpenNationalPortal: () => void;
+  readonly onOpenWebsite: () => void;
+}) {
+  return (
+    <section className="home-screen">
+      <div className="experiment-badge">Chế độ thử nghiệm</div>
+      <header className="hero-banner">
+        <div className="hero-copy">
+          <h1>{APP_NAME}</h1>
+          <p className="hero-subtitle">{APP_SUBTITLE}</p>
+        </div>
+        <img className="hero-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
+      </header>
+      <section className="menu-grid">
+        <button type="button" className="menu-card" onClick={onGoBooking}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📋</span><strong>Đặt số trực tuyến</strong></span><span>Chọn đơn vị và lĩnh vực</span></button>
+        <button type="button" className="menu-card" onClick={onGoHistory}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📘</span><strong>Số đã đặt</strong></span><span>Xem phiếu đang hoạt động</span></button>
+        <button type="button" className="menu-card" onClick={onGoQueue}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🌐</span><strong>Tình hình số thứ tự</strong></span><span>Theo dõi quầy và số chờ</span></button>
+        <button type="button" className="menu-card" onClick={onGoDocuments}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📄</span><strong>Xem tài liệu của đơn vị</strong></span><span>Hướng dẫn hồ sơ, biểu mẫu và tài liệu liên quan</span></button>
+        <button type="button" className="menu-card" onClick={onOpenNationalPortal}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🏛️</span><strong>Cổng dịch vụ công quốc gia</strong></span><span>Mở dichvucong.gov.vn trong ứng dụng</span></button>
+      </section>
+      <section className="section-block">
+        <article className="contact-card">
+          <div className="contact-copy">
+            <strong>{ORGANIZATION_NAME}</strong>
+            <p>Website: <button type="button" className="plain-contact-button" onClick={onOpenWebsite}>{ORGANIZATION_WEBSITE}</button></p>
+            <p>Email: <a className="plain-contact-link" href={`mailto:${ORGANIZATION_EMAIL}`}>{ORGANIZATION_EMAIL}</a></p>
+            <p>Hotline/Zalo:{' '}{ORGANIZATION_HOTLINES.map((phone, index) => <span key={phone}>{index > 0 ? ' | ' : ''}<a className="plain-contact-link" href={`tel:${phone.replace(/\s+/g, '')}`}>{phone}</a></span>)}</p>
+            <p>{ORGANIZATION_ADDRESS}</p>
+          </div>
+          <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
         </article>
       </section>
     </section>
@@ -329,6 +504,29 @@ function BookingToast({
     <section className="booking-toast" role="alert" aria-live="assertive">
       <p>{message}</p>
       <button type="button" className="booking-toast-close" onClick={onClose}>Đóng</button>
+    </section>
+  );
+}
+
+function BookingSuggestionModal({
+  suggestion,
+  onAccept,
+  onDismiss,
+}: {
+  readonly suggestion: BookingSuggestionState;
+  readonly onAccept: () => void;
+  readonly onDismiss: () => void;
+}) {
+  return (
+    <section className="booking-modal-backdrop" role="presentation">
+      <div className="booking-modal" role="alertdialog" aria-modal="true" aria-labelledby="booking-suggestion-title">
+        <h2 id="booking-suggestion-title">Đề xuất thời gian đặt số</h2>
+        <p>{suggestion.message}</p>
+        <div className="booking-modal-actions">
+          <button type="button" className="secondary-button booking-modal-button" onClick={onDismiss}>Chọn lại</button>
+          <button type="button" className="primary-button booking-modal-button" onClick={onAccept}>Dùng giờ đề xuất</button>
+        </div>
+      </div>
     </section>
   );
 }
@@ -423,7 +621,7 @@ function BookingScreen({
 }) {
   const today = new Date();
   const minBookingTime = getMinBookingTime(bookingDate);
-  const bookingTimeValid = isBookingTimeValid(bookingDate, bookingTime);
+  const bookingTimeValid = isStrictBookingTimeValid(bookingDate, bookingTime);
   const [timePickerMode, setTimePickerMode] = useState<TimePickerMode>('select');
   const [selectedHour = '06', selectedMinute = '00'] = bookingTime.split(':');
   const earliestMinutes = getEarliestBookingMinutes(bookingDate, today);
@@ -800,6 +998,84 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
   );
 }
 
+function DocumentsScreen({
+  locations,
+  location,
+  documents,
+  loading,
+  onBack,
+  onSelectLocation,
+  onShowLocationList,
+  onOpenDocument,
+}: {
+  readonly locations: readonly LocationModel[];
+  readonly location: LocationModel | null;
+  readonly documents: readonly LocationDocumentModel[];
+  readonly loading: boolean;
+  readonly onBack: () => void;
+  readonly onSelectLocation: (location: LocationModel) => void;
+  readonly onShowLocationList: () => void;
+  readonly onOpenDocument: (document: LocationDocumentModel) => void;
+}) {
+  return (
+    <section className="flow-screen">
+      <header className="screen-header">
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
+        <div className="screen-header-copy">
+          <p className="screen-title">Tài liệu đơn vị</p>
+          <h1>{location?.name ?? 'Chọn đơn vị'}</h1>
+          <p>{location?.address ?? 'Chọn đơn vị để xem tài liệu hướng dẫn'}</p>
+        </div>
+      </header>
+      {location === null ? (
+        <LocationPicker locations={locations} onSelect={onSelectLocation} />
+      ) : (
+        <section className="section-block queue-location-section">
+          <p className="section-kicker">Đơn vị đang xem</p>
+          <button type="button" className="location-card" onClick={onShowLocationList}>
+            <span className="location-copy">
+              <strong>{location.name}</strong>
+              <span>{location.address}</span>
+            </span>
+            <span className="location-arrow" aria-hidden="true">↺</span>
+          </button>
+        </section>
+      )}
+      {loading ? <LoadingState label="Đang tải tài liệu..." /> : null}
+      {location !== null && !loading && documents.length === 0 ? (
+        <article className="empty-card">
+          <h2>Chưa có tài liệu</h2>
+          <p>Đơn vị này chưa có tài liệu hướng dẫn để hiển thị.</p>
+        </article>
+      ) : null}
+      {location !== null && documents.length > 0 ? (
+        <section className="section-block">
+          <SectionTitle title="Tài liệu đang có" subtitle="Hồ sơ và biểu mẫu" />
+          <div className="document-list">
+            {documents.map((document) => (
+              <article key={document.id} className="document-card">
+                <div className="document-card-copy">
+                  <strong>{document.title}</strong>
+                  {document.description === null ? null : <p>{document.description}</p>}
+                  <span>Cập nhật: {formatDateTime(document.updatedAt)}</span>
+                  {document.documentType === 'TEXT' && document.content !== null ? (
+                    <div className="document-text">{document.content}</div>
+                  ) : null}
+                </div>
+                {document.documentType === 'TEXT' ? null : (
+                  <button type="button" className="secondary-button document-open-button" onClick={() => onOpenDocument(document)}>
+                    Mở tài liệu
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
 export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const api = useMemo(() => apiClient ?? createQmsApiClient(), [apiClient]);
   const [runtimeState, setRuntimeState] = useState<ZaloRuntimeState>({ phase: 'initializing' });
@@ -813,6 +1089,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [locationActiveBooking, setLocationActiveBooking] = useState<QmsTicketDto | null>(null);
   const [bookingHistory, setBookingHistory] = useState<readonly QmsTicketDto[]>([]);
   const [queueStatus, setQueueStatus] = useState<QmsQueueStatusDto | null>(null);
+  const [locationDocuments, setLocationDocuments] = useState<readonly LocationDocumentModel[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<LocationModel | null>(null);
   const [selectedAreaId, setSelectedAreaId] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState('');
@@ -820,10 +1097,12 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [bookingDate, setBookingDate] = useState(() => getNextBookingSlot().bookingDate);
   const [bookingTime, setBookingTime] = useState(() => getNextBookingSlot().bookingTime);
   const [bookingToastMessage, setBookingToastMessage] = useState<string | null>(null);
+  const [bookingSuggestion, setBookingSuggestion] = useState<BookingSuggestionState | null>(null);
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const queueController = useRef<AbortController | null>(null);
+  const documentsController = useRef<AbortController | null>(null);
   const [historySyncMessage, setHistorySyncMessage] = useState<string | null>(null);
   const [queueSyncMessage, setQueueSyncMessage] = useState<string | null>(null);
   const navigate = useCallback((nextScreen: Screen) => {
@@ -1001,12 +1280,42 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
   }, [api, locations]);
 
+  const loadDocuments = useCallback(async (locationId: string) => {
+    if (!hasText(locationId)) {
+      return;
+    }
+    clearAbortController(documentsController);
+    const controller = new AbortController();
+    documentsController.current = controller;
+    const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
+    setSelectedLocation(matchedLocation);
+    setLoading('documents');
+    setError(null);
+    try {
+      const result = await api.getLocationDocuments(locationId, controller.signal);
+      if (documentsController.current !== controller) {
+        return;
+      }
+      setLocationDocuments(result.map(mapLocationDocument));
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setError(mapApiError(caught, 'documents'));
+      }
+    } finally {
+      if (documentsController.current === controller) {
+        documentsController.current = null;
+      }
+      setLoading((current) => (current === 'documents' ? null : current));
+    }
+  }, [api, locations]);
+
   useEffect(() => {
     requestController.current = new AbortController();
     return () => {
       requestController.current?.abort();
       clearAbortController(historyController);
       clearAbortController(queueController);
+      clearAbortController(documentsController);
       requestController.current = null;
     };
   }, []);
@@ -1041,9 +1350,11 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         nextScreen === 'home' ||
           nextScreen === 'locations' ||
           nextScreen === 'booking' ||
-          nextScreen === 'current-booking' ||
-          nextScreen === 'history' ||
-          nextScreen === 'queue'
+        nextScreen === 'current-booking' ||
+        nextScreen === 'history' ||
+        nextScreen === 'queue' ||
+        nextScreen === 'documents-locations' ||
+        nextScreen === 'documents'
           ? nextScreen
           : 'home',
       );
@@ -1066,6 +1377,10 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
     if (screen !== 'booking') {
       setBookingToastMessage(null);
+      setBookingSuggestion(null);
+    }
+    if (screen !== 'documents' && screen !== 'documents-locations') {
+      clearAbortController(documentsController);
     }
   }, [screen]);
 
@@ -1094,9 +1409,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   });
 
   const createBooking = useCallback(async () => {
-    const validationMessage = getBookingTimeValidationMessage(bookingDate, bookingTime);
+    const validationMessage = getStrictBookingTimeValidationMessage(bookingDate, bookingTime);
     if (validationMessage !== null) {
-      setBookingToastMessage(validationMessage);
+      const suggestion = buildBookingSuggestionState(bookingDate, bookingTime);
+      setBookingSuggestion(suggestion);
+      if (suggestion === null) {
+        setBookingToastMessage(validationMessage);
+      }
       return;
     }
     if (bookingInFlight.current || selectedLocation === null || locationActiveBooking !== null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate) || !hasText(bookingTime)) {
@@ -1106,6 +1425,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setLoading('booking');
     setError(null);
     setBookingToastMessage(null);
+    setBookingSuggestion(null);
     try {
       const booking = await api.createBooking({
         locationId: selectedLocation.id,
@@ -1178,17 +1498,43 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     const nextSelection = clampBookingSelection(value, bookingTime);
     setBookingDate(nextSelection.bookingDate);
     setBookingTime(nextSelection.bookingTime);
-    if (isBookingTimeValid(nextSelection.bookingDate, nextSelection.bookingTime)) {
+    setBookingSuggestion(null);
+    if (isStrictBookingTimeValid(nextSelection.bookingDate, nextSelection.bookingTime)) {
       setBookingToastMessage(null);
     }
   }, [bookingTime]);
 
   const handleBookingTimeChange = useCallback((value: string) => {
     setBookingTime(value);
-    if (isBookingTimeValid(bookingDate, value)) {
+    setBookingSuggestion(null);
+    if (isStrictBookingTimeValid(bookingDate, value)) {
       setBookingToastMessage(null);
     }
   }, [bookingDate]);
+
+  const applyBookingSuggestion = useCallback(() => {
+    if (bookingSuggestion === null) {
+      return;
+    }
+    setBookingDate(bookingSuggestion.suggestedDate);
+    setBookingTime(bookingSuggestion.suggestedTime);
+    setBookingSuggestion(null);
+    setBookingToastMessage(null);
+  }, [bookingSuggestion]);
+
+  const openWebsite = useCallback(() => {
+    void openExternalUrl(ORGANIZATION_WEBSITE);
+  }, []);
+
+  const openNationalPortal = useCallback(() => {
+    void openExternalUrl('https://dichvucong.gov.vn/');
+  }, []);
+
+  const openDocument = useCallback((document: LocationDocumentModel) => {
+    if (document.url !== null) {
+      void openExternalUrl(document.url);
+    }
+  }, []);
 
   const retry = useCallback(() => {
     if (error === null) {
@@ -1214,7 +1560,10 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       void loadHistory(selectedLocation.id, 'initial');
       return;
     }
-  }, [error, loadAreas, loadHistory, loadLocations, loadQueue, loadServices, selectedAreaId, selectedLocation]);
+    if (error.retryTarget === 'documents' && selectedLocation !== null) {
+      void loadDocuments(selectedLocation.id);
+    }
+  }, [error, loadAreas, loadDocuments, loadHistory, loadLocations, loadQueue, loadServices, selectedAreaId, selectedLocation]);
 
   const runtimeMessage =
     runtimeState.phase === 'initializing'
@@ -1236,7 +1585,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         ? <ErrorBanner error={error} onRetry={retry} />
         : null}
       {screen === 'home' ? (
-        <HomeBanner
+        <HomeBannerV2
           onGoBooking={() => navigate('locations')}
           onGoHistory={() => {
             navigate('history');
@@ -1262,6 +1611,9 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
               })
               .catch((caught) => setError(mapApiError(caught, 'queue')));
           }}
+          onGoDocuments={() => navigate('documents-locations')}
+          onOpenNationalPortal={openNationalPortal}
+          onOpenWebsite={openWebsite}
         />
       ) : null}
       {screen === 'locations' ? (
@@ -1308,6 +1660,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onRetry={retry}
         />
       ) : null}
+      {screen === 'booking' && bookingSuggestion !== null ? (
+        <BookingSuggestionModal
+          suggestion={bookingSuggestion}
+          onAccept={applyBookingSuggestion}
+          onDismiss={() => setBookingSuggestion(null)}
+        />
+      ) : null}
       {screen === 'current-booking' && currentBooking !== null ? (
         <BookingDetailScreen
           booking={currentBooking}
@@ -1336,6 +1695,21 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           syncMessage={queueSyncMessage}
           onBack={() => setScreen('home')}
           onSelectLocation={(location) => void loadQueue(location.id, 'initial')}
+        />
+      ) : null}
+      {screen === 'documents-locations' || screen === 'documents' ? (
+        <DocumentsScreen
+          locations={locations}
+          location={screen === 'documents' ? selectedLocation : null}
+          documents={locationDocuments}
+          loading={loading === 'documents'}
+          onBack={() => navigate(screen === 'documents' ? 'documents-locations' : 'home')}
+          onSelectLocation={(location) => {
+            navigate('documents');
+            void loadDocuments(location.id);
+          }}
+          onShowLocationList={() => navigate('documents-locations')}
+          onOpenDocument={openDocument}
         />
       ) : null}
       {loading === 'bootstrap' ? <LoadingState label="Đang tải danh mục..." /> : null}

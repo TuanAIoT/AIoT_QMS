@@ -9,6 +9,11 @@ Mục tiêu của tài liệu này là kiểm thử cùng một luồng giữa Z
 - kiểm thử `bookingDate` + `bookingTime`
 - kiểm thử queue status và mock notifications
 
+Lưu ý cho bản mock hiện tại:
+
+- mock server không tự động gọi số, hoàn thành số hoặc mutate queue theo thời gian
+- mọi thay đổi queue chỉ xảy ra khi gọi API chủ động như `call-next`, `complete-current`, `cancel`
+
 ## 1. Base URL
 
 Đặt biến môi trường trong Postman:
@@ -80,6 +85,7 @@ Mock server hiện trả:
 - `GET {{baseUrl}}/api/zalo/locations`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/areas`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/services?areaId={{areaId}}`
+- `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/documents`
 - `POST {{baseUrl}}/api/zalo/bookings`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/bookings/current`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/bookings/history`
@@ -87,6 +93,7 @@ Mock server hiện trả:
 - `POST {{baseUrl}}/api/zalo/bookings/{{ticketId}}/cancel`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/queue-status`
 - `POST {{baseUrl}}/api/zalo/dev/call-next`
+- `POST {{baseUrl}}/api/zalo/dev/complete-current`
 - `GET {{baseUrl}}/api/zalo/dev/notifications`
 - `POST {{baseUrl}}/api/zalo/dev/reset-notifications`
 
@@ -109,7 +116,10 @@ Ghi chú:
 
 - `bookingDate` bắt buộc, định dạng `YYYY-MM-DD`
 - `bookingTime` bắt buộc, định dạng `HH:mm`
-- nếu `bookingDate` là hôm nay thì không được đặt `bookingTime` trong quá khứ
+- `bookingTime` chỉ hợp lệ trong khung `06:00` đến `20:55`
+- phút phải theo bước `5` phút: `00, 05, 10, ..., 55`
+- nếu `bookingDate` là hôm nay thì `bookingTime` phải lớn hơn hoặc bằng thời điểm hiện tại làm tròn lên mốc 5 phút gần nhất
+- nếu hiện tại đã đúng mốc 5 phút, ví dụ `13:40`, thì `13:40` vẫn hợp lệ
 - mock server dùng `mockUserId + locationId` để chặn active booking trùng
 
 ## 7. Các rule nghiệp vụ cần test
@@ -305,6 +315,37 @@ Kỳ vọng:
 - queue status vẫn là dữ liệu chung theo location
 - không lộ `fullName` trong queue status
 - notification logs có thể phát sinh `CALLED` hoặc `NEAR_TURN`
+- `GET /queue-status` không tự làm đổi trạng thái ticket
+
+### 8.10 hoàn thành số hiện tại thủ công
+
+- `POST {{baseUrl}}/api/zalo/dev/complete-current`
+
+Body:
+
+```json
+{
+  "locationId": "loc-cumta"
+}
+```
+
+Kỳ vọng:
+
+- ticket đang `SERVING` tại location chuyển sang `COMPLETED`
+- quầy về trạng thái trống để lần `call-next` tiếp theo gọi ticket mới
+
+### 8.11 lấy tài liệu của đơn vị
+
+1. `GET {{baseUrl}}/api/zalo/locations`
+2. chọn `locationId`
+3. `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/documents`
+
+Kỳ vọng:
+
+- response trả danh sách tài liệu ổn định
+- tài liệu `LINK` hoặc `PDF` có `url`
+- tài liệu `TEXT` có `content`
+- không chứa PII của booking
 
 ## 9. Điểm cần backend thật xác nhận
 

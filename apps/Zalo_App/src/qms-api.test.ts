@@ -171,4 +171,59 @@ describe('qms-api', () => {
     expect(booking.bookingTime).toBe('09:30');
     expect(booking.mockUserId).toBe('mock-user-test');
   });
+
+  it('parses location documents and validates required url/content fields', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          ok: true,
+          data: [
+            {
+              documentId: 'doc-land-1',
+              title: 'Chuẩn bị hồ sơ đăng ký đất đai',
+              description: 'Danh sách giấy tờ cần chuẩn bị.',
+              documentType: 'LINK',
+              url: 'https://dichvucong.gov.vn/',
+              content: null,
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+            {
+              documentId: 'doc-birth-1',
+              title: 'Biểu mẫu đăng ký khai sinh',
+              description: null,
+              documentType: 'TEXT',
+              url: null,
+              content: 'Chuẩn bị giấy chứng sinh và tờ khai theo mẫu.',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          ok: true,
+          data: [
+            {
+              documentId: 'doc-invalid',
+              title: 'Sai dữ liệu',
+              description: null,
+              documentType: 'LINK',
+              url: '',
+              content: null,
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+          ],
+        }),
+      );
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createQmsApiClient('http://127.0.0.1:3003');
+    await expect(api.getLocationDocuments('loc-cumta')).resolves.toHaveLength(2);
+    await expect(api.getLocationDocuments('loc-cumta')).rejects.toMatchObject({
+      kind: 'INVALID_RESPONSE',
+      message: 'Tài liệu dạng link/PDF phải có url.',
+    });
+  });
 });

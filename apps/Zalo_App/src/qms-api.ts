@@ -72,12 +72,25 @@ export interface QmsQueueStatusDto {
   readonly counters: readonly QmsCounterDto[];
 }
 
+export type QmsDocumentType = 'LINK' | 'PDF' | 'TEXT';
+
+export interface QmsLocationDocumentDto {
+  readonly documentId: string;
+  readonly title: string;
+  readonly description: string | null;
+  readonly documentType: QmsDocumentType;
+  readonly url: string | null;
+  readonly content: string | null;
+  readonly updatedAt: string;
+}
+
 export type QmsLocation = QmsLocationDto;
 export type QmsArea = QmsAreaDto;
 export type QmsService = QmsServiceDto;
 export type QmsTicket = QmsTicketDto;
 export type QmsCounter = QmsCounterDto;
 export type QmsQueueStatus = QmsQueueStatusDto;
+export type QmsLocationDocument = QmsLocationDocumentDto;
 
 export interface QmsBookingHistoryResponseDto {
   readonly currentBooking: QmsTicketDto | null;
@@ -109,6 +122,7 @@ export interface QmsBookingApiClient {
   getTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto>;
   cancelTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto>;
   getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto>;
+  getLocationDocuments(locationId: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]>;
   callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }>;
   resetDevelopmentData(signal?: AbortSignal): Promise<{ readonly reset: true }>;
 }
@@ -324,6 +338,38 @@ function parseQueueStatus(value: unknown): QmsQueueStatusDto {
   };
 }
 
+function parseDocumentType(value: unknown): QmsDocumentType {
+  if (value === 'LINK' || value === 'PDF' || value === 'TEXT') {
+    return value;
+  }
+  throw new QmsApiError('INVALID_RESPONSE', 'Loại tài liệu không hợp lệ.');
+}
+
+function parseLocationDocument(value: unknown): QmsLocationDocumentDto {
+  if (!isRecord(value) || !hasText(value.documentId) || !hasText(value.title) || !hasText(value.updatedAt)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu tài liệu không hợp lệ.');
+  }
+  const documentType = parseDocumentType(value.documentType);
+  const description = value.description === null || value.description === undefined ? null : hasText(value.description) ? value.description : null;
+  const url = value.url === null || value.url === undefined ? null : hasText(value.url) ? value.url : null;
+  const content = value.content === null || value.content === undefined ? null : hasText(value.content) ? value.content : null;
+  if ((documentType === 'LINK' || documentType === 'PDF') && !hasText(url)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Tài liệu dạng link/PDF phải có url.');
+  }
+  if (documentType === 'TEXT' && !hasText(content)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Tài liệu dạng text phải có nội dung.');
+  }
+  return {
+    documentId: value.documentId,
+    title: value.title,
+    description,
+    documentType,
+    url,
+    content,
+    updatedAt: value.updatedAt,
+  };
+}
+
 function parseLocations(value: unknown): readonly QmsLocationDto[] {
   if (!Array.isArray(value)) {
     throw new QmsApiError('INVALID_RESPONSE', 'Danh sách địa điểm không hợp lệ.');
@@ -343,6 +389,13 @@ function parseServices(value: unknown): readonly QmsServiceDto[] {
     throw new QmsApiError('INVALID_RESPONSE', 'Danh sách dịch vụ không hợp lệ.');
   }
   return value.map((item) => parseService(item));
+}
+
+function parseLocationDocuments(value: unknown): readonly QmsLocationDocumentDto[] {
+  if (!Array.isArray(value)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách tài liệu không hợp lệ.');
+  }
+  return value.map((item) => parseLocationDocument(item));
 }
 
 function parseTickets(value: unknown): readonly QmsTicketDto[] {
@@ -472,6 +525,12 @@ export class HttpQmsApiClient implements QmsBookingApiClient {
 
   getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto> {
     return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/queue-status`, parseQueueStatus, {
+      signal,
+    });
+  }
+
+  getLocationDocuments(locationId: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]> {
+    return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/documents`, parseLocationDocuments, {
       signal,
     });
   }
