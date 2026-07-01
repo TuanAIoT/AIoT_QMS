@@ -107,17 +107,25 @@ export async function openExternalUrl(url: string): Promise<void> {
       await sdkModule.openWebview({ url });
       return;
     }
+    if (isRecord(sdkModule) && typeof sdkModule.openUrl === 'function') {
+      await sdkModule.openUrl({ url });
+      return;
+    }
   } catch {
     // Fallback below for browser development or unsupported Zalo bridge.
   }
 
-  if (typeof window.open === 'function') {
-    const opened = window.open(url, '_blank', 'noopener,noreferrer');
-    if (opened !== null) {
-      return;
+  try {
+    if (typeof window.open === 'function') {
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (opened !== null) {
+        return;
+      }
     }
+  } catch {
+    // Final fallback below.
   }
-  window.location.href = url;
+  window.location.assign(url);
 }
 
 export function getRuntimeConfig(): ZaloRuntimeConfig {

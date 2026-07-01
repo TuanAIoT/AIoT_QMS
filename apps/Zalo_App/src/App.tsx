@@ -448,14 +448,16 @@ function HomeBannerV2({
       </section>
       <section className="section-block">
         <article className="contact-card">
-          <div className="contact-copy">
+          <div className="contact-header">
             <strong>{ORGANIZATION_NAME}</strong>
+            <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
+          </div>
+          <div className="contact-copy">
             <p>Website: <button type="button" className="plain-contact-button" onClick={onOpenWebsite}>{ORGANIZATION_WEBSITE}</button></p>
             <p>Email: <a className="plain-contact-link" href={`mailto:${ORGANIZATION_EMAIL}`}>{ORGANIZATION_EMAIL}</a></p>
-            <p>Hotline/Zalo:{' '}{ORGANIZATION_HOTLINES.map((phone, index) => <span key={phone}>{index > 0 ? ' | ' : ''}<a className="plain-contact-link" href={`tel:${phone.replace(/\s+/g, '')}`}>{phone}</a></span>)}</p>
-            <p>{ORGANIZATION_ADDRESS}</p>
+            <p className="contact-full-line">Hotline/Zalo:{' '}{ORGANIZATION_HOTLINES.map((phone, index) => <span key={phone}>{index > 0 ? ' | ' : ''}<a className="plain-contact-link" href={`tel:${phone.replace(/\s+/g, '')}`}>{phone}</a></span>)}</p>
+            <p className="contact-full-line">{ORGANIZATION_ADDRESS}</p>
           </div>
-          <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
         </article>
       </section>
     </section>
@@ -921,6 +923,7 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
   const [expandedCounters, setExpandedCounters] = useState<ReadonlySet<string>>(() => new Set());
   const [showLocationList, setShowLocationList] = useState(location === null);
   const isMine = (ticketId: string): boolean => ticketId === currentTicketId;
+  const canChangeLocation = location !== null && !showLocationList;
 
   useEffect(() => {
     setShowLocationList(location === null);
@@ -935,11 +938,12 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
     <section className="flow-screen">
       <header className="screen-header">
         <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
-        <div className="screen-header-copy">
+        <div role={canChangeLocation ? 'button' : undefined} tabIndex={canChangeLocation ? 0 : undefined} className={`screen-header-copy screen-header-action-copy ${canChangeLocation ? 'interactive' : ''}`} onClick={canChangeLocation ? () => setShowLocationList(true) : undefined} onKeyDown={canChangeLocation ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setShowLocationList(true); } } : undefined} aria-label={canChangeLocation ? 'Chọn lại đơn vị' : undefined}>
           <p className="screen-title">Tình hình số thứ tự</p>
           <h1>{location?.name ?? 'Chọn đơn vị'}</h1>
           <p>{location?.address ?? 'Chọn đơn vị để xem tình hình'}</p>
         </div>
+        {canChangeLocation ? <button type="button" className="header-icon-button" onClick={() => setShowLocationList(true)} aria-label="Chọn lại đơn vị" title="Chọn lại đơn vị">↺</button> : null}
       </header>
       {syncMessage === null ? null : <SyncNote message={syncMessage} />}
       {location === null || showLocationList ? (
@@ -957,13 +961,7 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
             ))}
           </div>
         </section>
-      ) : (
-        <section className="section-block queue-location-section">
-          <div className="queue-action-row">
-            <button type="button" className="secondary-button queue-action-button" onClick={() => setShowLocationList(true)}>Chọn lại đơn vị</button>
-          </div>
-        </section>
-      )}
+      ) : null}
       {loading ? <LoadingState label="Đang tải tình hình..." /> : null}
       {!loading && location !== null && queueStatus?.counters.length === 0 ? <article className="empty-card"><p>Đơn vị chưa có quầy đang hoạt động.</p></article> : null}
       {queueStatus !== null && queueStatus.counters.length > 0 ? (
@@ -1017,30 +1015,21 @@ function DocumentsScreen({
   readonly onShowLocationList: () => void;
   readonly onOpenDocument: (document: LocationDocumentModel) => void;
 }) {
+  const canChangeLocation = location !== null;
   return (
     <section className="flow-screen">
       <header className="screen-header">
         <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
-        <div className="screen-header-copy">
+        <div role={canChangeLocation ? 'button' : undefined} tabIndex={canChangeLocation ? 0 : undefined} className={`screen-header-copy screen-header-action-copy ${canChangeLocation ? 'interactive' : ''}`} onClick={canChangeLocation ? onShowLocationList : undefined} onKeyDown={canChangeLocation ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onShowLocationList(); } } : undefined} aria-label={canChangeLocation ? 'Chọn lại đơn vị' : undefined}>
           <p className="screen-title">Tài liệu đơn vị</p>
           <h1>{location?.name ?? 'Chọn đơn vị'}</h1>
           <p>{location?.address ?? 'Chọn đơn vị để xem tài liệu hướng dẫn'}</p>
         </div>
+        {canChangeLocation ? <button type="button" className="header-icon-button" onClick={onShowLocationList} aria-label="Chọn lại đơn vị" title="Chọn lại đơn vị">↺</button> : null}
       </header>
       {location === null ? (
         <LocationPicker locations={locations} onSelect={onSelectLocation} />
-      ) : (
-        <section className="section-block queue-location-section">
-          <p className="section-kicker">Đơn vị đang xem</p>
-          <button type="button" className="location-card" onClick={onShowLocationList}>
-            <span className="location-copy">
-              <strong>{location.name}</strong>
-              <span>{location.address}</span>
-            </span>
-            <span className="location-arrow" aria-hidden="true">↺</span>
-          </button>
-        </section>
-      )}
+      ) : null}
       {loading ? <LoadingState label="Đang tải tài liệu..." /> : null}
       {location !== null && !loading && documents.length === 0 ? (
         <article className="empty-card">

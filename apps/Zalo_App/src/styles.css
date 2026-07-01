@@ -221,14 +221,29 @@ select {
 
 .contact-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px;
-  align-items: center;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
+.contact-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+}
+
 .contact-copy {
+  display: grid;
+  gap: 10px;
   min-width: 0;
+}
+
+.contact-copy p {
+  margin: 0;
+}
+
+.contact-full-line {
+  width: 100%;
 }
 
 .contact-card a {
@@ -257,6 +272,8 @@ select {
   max-width: 100%;
   height: auto;
   border-radius: 18px;
+  align-self: start;
+  margin-top: -2px;
 }
 
 .section-block {
@@ -349,6 +366,33 @@ select {
   min-width: 0;
 }
 
+.screen-header-action-copy {
+  flex: 1 1 auto;
+  width: auto;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+
+.screen-header-action-copy.interactive {
+  cursor: pointer;
+}
+
+.header-icon-button {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 14px;
+  color: #0f3d7a;
+  background: #ffffff;
+  font-size: 1.15rem;
+  box-shadow: none;
+}
+
 .back-button {
   flex: 0 0 auto;
   width: 44px;
@@ -400,16 +444,6 @@ select {
 }
 
 .queue-location-list {
-  margin-top: 0;
-}
-
-.queue-action-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.queue-action-button {
   margin-top: 0;
 }
 
@@ -1019,7 +1053,6 @@ select {
   .queue-action-row {
     grid-template-columns: 1fr;
   }
-
   .hero-banner,
   .info-card,
   .location-card,
@@ -1039,7 +1072,6 @@ select {
   }
 
   .contact-card {
-    grid-template-columns: minmax(0, 1fr) 64px;
     gap: 10px;
   }
 

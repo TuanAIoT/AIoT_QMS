@@ -396,8 +396,8 @@ describe('Zalo App booking flow', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Tình hình số thứ tự/ }));
 
     expect(await screen.findByRole('heading', { name: LOCATIONS[0]!.locationName })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Chọn lại đơn vị/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Chọn lại đơn vị/ }));
+    expect(screen.queryByText(/Chọn lại đơn vị/)).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chọn lại đơn vị' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: new RegExp(LOCATIONS[1]!.locationName) }));
     await waitFor(() => expect(getQueueStatus).toHaveBeenLastCalledWith('loc-002', expect.any(AbortSignal)));
   });
@@ -436,6 +436,9 @@ describe('Zalo App booking flow', () => {
 
     await waitFor(() => expect(api.getLocationDocuments).toHaveBeenCalledWith('loc-001', expect.any(AbortSignal)));
     expect(openExternalUrl).toHaveBeenCalledWith('https://dichvucong.gov.vn/');
+    expect(screen.queryByText('Đơn vị đang xem')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chọn lại đơn vị' })[0]!);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Chọn đơn vị' })).toBeTruthy();
   });
 
   it('keeps the selected location hero visible only once on the booking screen', async () => {
