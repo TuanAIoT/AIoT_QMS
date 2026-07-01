@@ -461,6 +461,70 @@ select {
   color: #5d6c82;
 }
 
+.time-picker-card {
+  display: grid;
+  gap: 12px;
+  margin-top: 4px;
+  border: 1px solid #d7e2f2;
+  border-radius: 18px;
+  padding: 14px;
+  background: #f8fbff;
+}
+
+.time-picker-selects {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 10px;
+}
+
+.time-picker-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.time-picker-field span {
+  color: #5d6c82;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.time-picker-field select {
+  min-height: 54px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.time-picker-separator {
+  padding-bottom: 14px;
+  color: #102033;
+  font-size: 1.4rem;
+  font-weight: 800;
+}
+
+.time-picker-preview {
+  display: block;
+  color: #0068ff;
+  font-size: 1.1rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.time-picker-toggle {
+  width: auto;
+  margin-top: 10px;
+  padding: 0;
+  color: #0068ff;
+  background: transparent;
+  font-size: 0.95rem;
+  font-weight: 700;
+  text-align: left;
+  box-shadow: none;
+}
+
 .warning-card {
   border: 1px solid #ffd9b8;
   background: #fff7ed;
@@ -840,6 +904,10 @@ select {
   .contact-card {
     grid-template-columns: minmax(0, 1fr) 64px;
     gap: 10px;
+  }
+
+  .time-picker-selects {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   }
 
   .company-logo {

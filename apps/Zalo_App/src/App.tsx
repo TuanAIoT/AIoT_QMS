@@ -29,6 +29,7 @@ type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' |
 type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | null;
 type RetryTarget = Exclude<LoadingTarget, null>;
 type RefreshMode = 'initial' | 'background';
+type TimePickerMode = 'select' | 'native';
 
 interface UiError {
   readonly code: 'CONFIGURATION_ERROR' | 'REQUEST_ABORTED' | 'AUTH_FAILED' | 'SCHEMA_ERROR' | 'NETWORK_ERROR';
@@ -73,6 +74,21 @@ function formatDateTime(value: string): string {
 
 function formatBookingSlot(bookingDate: string, bookingTime: string): string {
   return `${bookingDate} ${bookingTime}`;
+}
+
+function getCurrentTimeValue(date = new Date()): string {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+function clampBookingTimeForDate(bookingDate: string, bookingTime: string): string {
+  if (!hasText(bookingTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(bookingTime)) {
+    return getCurrentTimeValue();
+  }
+  const minBookingTime = getMinBookingTime(bookingDate);
+  if (minBookingTime !== undefined && bookingTime < minBookingTime) {
+    return minBookingTime;
+  }
+  return bookingTime;
 }
 
 function getMinBookingTime(bookingDate: string): string | undefined {
@@ -327,11 +343,23 @@ function BookingScreen({
   const today = new Date();
   const minBookingTime = getMinBookingTime(bookingDate);
   const bookingTimeValid = isBookingTimeValid(bookingDate, bookingTime);
+  const [timePickerMode, setTimePickerMode] = useState<TimePickerMode>('select');
+  const [selectedHour = '00', selectedMinute = '00'] = bookingTime.split(':');
+  const hourOptions = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'));
+  const minuteOptions = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
   const dateChoices = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today);
     date.setDate(today.getDate() + index);
     return date;
   });
+
+  const handleSelectHour = (nextHour: string): void => {
+    onBookingTimeChange(`${nextHour}:${selectedMinute}`);
+  };
+
+  const handleSelectMinute = (nextMinute: string): void => {
+    onBookingTimeChange(`${selectedHour}:${nextMinute}`);
+  };
 
   return (
     <section className="flow-screen">
@@ -411,7 +439,35 @@ function BookingScreen({
         <label htmlFor="full-name">Họ và tên</label>
         <input id="full-name" value={fullName} onChange={(event) => onFullNameChange(event.target.value)} placeholder="Nhập họ và tên" />
         <label htmlFor="booking-time">Giờ đặt số</label>
-        <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} onChange={(event) => onBookingTimeChange(event.target.value)} />
+        {timePickerMode === 'select' ? (
+          <div className="time-picker-card">
+            <div className="time-picker-selects" role="group" aria-label="Chọn giờ đặt số">
+              <label className="time-picker-field" htmlFor="booking-hour">
+                <span>Giờ</span>
+                <select id="booking-hour" value={selectedHour} onChange={(event) => handleSelectHour(event.target.value)}>
+                  {hourOptions.map((hour) => (
+                    <option key={hour} value={hour}>{hour}</option>
+                  ))}
+                </select>
+              </label>
+              <span className="time-picker-separator" aria-hidden="true">:</span>
+              <label className="time-picker-field" htmlFor="booking-minute">
+                <span>Phút</span>
+                <select id="booking-minute" value={selectedMinute} onChange={(event) => handleSelectMinute(event.target.value)}>
+                  {minuteOptions.map((minute) => (
+                    <option key={minute} value={minute}>{minute}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <strong className="time-picker-preview" aria-live="polite">{bookingTime}</strong>
+          </div>
+        ) : (
+          <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} onChange={(event) => onBookingTimeChange(event.target.value)} />
+        )}
+        <button type="button" className="time-picker-toggle" onClick={() => setTimePickerMode((current) => (current === 'select' ? 'native' : 'select'))}>
+          {timePickerMode === 'select' ? 'Đổi kiểu chọn giờ' : 'Đổi kiểu chọn giờ (về chọn nhanh)'}
+        </button>
         {!hasText(bookingTime) || bookingTimeValid ? null : <p className="field-hint error-text">Vui lòng chọn giờ hiện tại hoặc muộn hơn cho ngày hôm nay.</p>}
       </section>
 
@@ -661,7 +717,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [fullName, setFullName] = useState('');
   const [bookingDate, setBookingDate] = useState(() => toLocalDateValue(new Date()));
-  const [bookingTime, setBookingTime] = useState('');
+  const [bookingTime, setBookingTime] = useState(() => getCurrentTimeValue());
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -712,6 +768,8 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setSelectedLocation(location);
     setSelectedAreaId('');
     setSelectedServiceId('');
+    setBookingDate(toLocalDateValue(new Date()));
+    setBookingTime(getCurrentTimeValue());
     setLocationActiveBooking(null);
     setAreas([]);
     setServices([]);
@@ -991,6 +1049,15 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
   }, [api, currentBooking, locationActiveBooking]);
 
+  const handleBookingDateChange = useCallback((value: string) => {
+    setBookingDate(value);
+    setBookingTime((current) => clampBookingTimeForDate(value, current));
+  }, []);
+
+  const handleBookingTimeChange = useCallback((value: string) => {
+    setBookingTime(value);
+  }, []);
+
   const retry = useCallback(() => {
     if (error === null) {
       return;
@@ -1100,8 +1167,8 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onSelectArea={(areaId) => void loadServices(areaId)}
           onSelectService={(serviceId) => setSelectedServiceId(serviceId)}
           onFullNameChange={setFullName}
-          onBookingDateChange={setBookingDate}
-          onBookingTimeChange={setBookingTime}
+          onBookingDateChange={handleBookingDateChange}
+          onBookingTimeChange={handleBookingTimeChange}
           onCancelActiveBooking={() => void cancelLocationActiveBooking()}
           onSubmit={() => void createBooking()}
           onRetry={retry}

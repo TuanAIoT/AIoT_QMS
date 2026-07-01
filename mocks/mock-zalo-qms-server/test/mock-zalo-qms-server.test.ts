@@ -233,7 +233,7 @@ describe('mock zalo qms server', () => {
       await request('/api/zalo/bookings', {
         method: 'POST',
         headers: { 'X-QMS-Mock-User-Id': `user-${index}` },
-        body: JSON.stringify(bookingBody({ fullName: `Người dùng ${index}`, bookingTime: `0${index}:30` })),
+        body: JSON.stringify(bookingBody({ fullName: `Người dùng ${index}`, bookingTime: `${String(18 + index).padStart(2, '0')}:30` })),
       });
     }
 
