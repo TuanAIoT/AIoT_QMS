@@ -421,6 +421,8 @@ function HomeBannerV2({
   onGoDocuments,
   onOpenNationalPortal,
   onOpenWebsite,
+  externalLinkErrorMessage,
+  onDismissExternalLinkError,
 }: {
   readonly onGoBooking: () => void;
   readonly onGoHistory: () => void;
@@ -428,6 +430,8 @@ function HomeBannerV2({
   readonly onGoDocuments: () => void;
   readonly onOpenNationalPortal: () => void;
   readonly onOpenWebsite: () => void;
+  readonly externalLinkErrorMessage: string | null;
+  readonly onDismissExternalLinkError: () => void;
 }) {
   return (
     <section className="home-screen">
@@ -446,6 +450,7 @@ function HomeBannerV2({
         <button type="button" className="menu-card" onClick={onGoDocuments}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📄</span><strong>Xem tài liệu của đơn vị</strong></span><span>Hướng dẫn hồ sơ, biểu mẫu và tài liệu liên quan</span></button>
         <button type="button" className="menu-card" onClick={onOpenNationalPortal}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🏛️</span><strong>Cổng dịch vụ công quốc gia</strong></span><span>Mở dichvucong.gov.vn trong ứng dụng</span></button>
       </section>
+      {externalLinkErrorMessage === null ? null : <BookingToast message={externalLinkErrorMessage} onClose={onDismissExternalLinkError} />}
       <section className="section-block">
         <article className="contact-card">
           <div className="contact-header">
@@ -1087,6 +1092,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [bookingTime, setBookingTime] = useState(() => getNextBookingSlot().bookingTime);
   const [bookingToastMessage, setBookingToastMessage] = useState<string | null>(null);
   const [bookingSuggestion, setBookingSuggestion] = useState<BookingSuggestionState | null>(null);
+  const [externalLinkErrorMessage, setExternalLinkErrorMessage] = useState<string | null>(null);
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -1512,11 +1518,27 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   }, [bookingSuggestion]);
 
   const openWebsite = useCallback(() => {
-    void openExternalUrl(ORGANIZATION_WEBSITE);
+    void openExternalUrl(ORGANIZATION_WEBSITE)
+      .then((opened) => {
+        if (!opened) {
+          setExternalLinkErrorMessage('Không mở được liên kết. Vui lòng thử lại.');
+        }
+      })
+      .catch(() => {
+        setExternalLinkErrorMessage('Không mở được liên kết. Vui lòng thử lại.');
+      });
   }, []);
 
   const openNationalPortal = useCallback(() => {
-    void openExternalUrl('https://dichvucong.gov.vn/');
+    void openExternalUrl('https://dichvucong.gov.vn/')
+      .then((opened) => {
+        if (!opened) {
+          setExternalLinkErrorMessage('Không mở được liên kết. Vui lòng thử lại.');
+        }
+      })
+      .catch(() => {
+        setExternalLinkErrorMessage('Không mở được liên kết. Vui lòng thử lại.');
+      });
   }, []);
 
   const openDocument = useCallback((document: LocationDocumentModel) => {
@@ -1603,6 +1625,8 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           onGoDocuments={() => navigate('documents-locations')}
           onOpenNationalPortal={openNationalPortal}
           onOpenWebsite={openWebsite}
+          externalLinkErrorMessage={externalLinkErrorMessage}
+          onDismissExternalLinkError={() => setExternalLinkErrorMessage(null)}
         />
       ) : null}
       {screen === 'locations' ? (

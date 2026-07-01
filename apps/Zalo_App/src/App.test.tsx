@@ -149,7 +149,7 @@ function mockCurrentDate(iso: string): void {
   const RealDate = Date;
   const fixedDate = new RealDate(iso);
   class MockDate extends RealDate {
-    constructor(...args: any[]) {
+    constructor(...args: ConstructorParameters<DateConstructor>) {
       super(args.length === 0 ? fixedDate.toISOString() : args[0]);
     }
 
@@ -212,11 +212,15 @@ describe('Zalo App booking flow', () => {
     expect(screen.getAllByText('AIoT JSC QMS')).toHaveLength(1);
     expect(screen.getByText('Ứng dụng đặt số và tra cứu online')).toBeTruthy();
     expect(screen.getByText('Chế độ thử nghiệm').className).toContain('experiment-badge');
+    expect(screen.getByText('https://aiots.vn')).toBeTruthy();
+    expect(screen.getByText('aiot@aiots.vn')).toBeTruthy();
+    expect(screen.getByText(/097 186 8316/)).toBeTruthy();
+    expect(screen.getByText(/Foresa 1/)).toBeTruthy();
     await waitFor(() => expect(api.getLocations).toHaveBeenCalledTimes(1));
   });
 
   it('opens aiots.vn and dichvucong.gov.vn via the external link helper', async () => {
-    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue();
+    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue(true);
     renderApp(createApi());
 
     fireEvent.click(await screen.findByRole('button', { name: 'https://aiots.vn' }));
@@ -224,6 +228,15 @@ describe('Zalo App booking flow', () => {
 
     expect(openExternalUrl).toHaveBeenNthCalledWith(1, 'https://aiots.vn');
     expect(openExternalUrl).toHaveBeenNthCalledWith(2, 'https://dichvucong.gov.vn/');
+  });
+
+  it('shows a toast when opening an external link fails', async () => {
+    vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue(false);
+    renderApp(createApi());
+
+    fireEvent.click(await screen.findByRole('button', { name: 'https://aiots.vn' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Không mở được liên kết. Vui lòng thử lại.');
   });
 
   it('defaults bookingTime to the current time rounded to the next 5-minute slot and submits HH:mm', async () => {
@@ -423,7 +436,7 @@ describe('Zalo App booking flow', () => {
 
   it('loads location documents and opens link documents through the helper', async () => {
     const api = createApi();
-    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue();
+    const openExternalUrl = vi.spyOn(runtimeModule, 'openExternalUrl').mockResolvedValue(true);
     renderApp(api);
 
     fireEvent.click(await screen.findByRole('button', { name: /Xem tài liệu của đơn vị/ }));

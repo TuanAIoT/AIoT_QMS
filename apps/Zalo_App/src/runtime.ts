@@ -33,6 +33,15 @@ async function loadZaloApis(): Promise<unknown> {
   return import(/* @vite-ignore */ moduleName);
 }
 
+function isHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function isBrowserDevelopmentEnabled(
   isDevelopment: boolean,
   configuredValue: string | undefined,
@@ -97,35 +106,51 @@ export async function initializeZaloRuntime(
   return { phase: 'unsupported' };
 }
 
-export async function openExternalUrl(url: string): Promise<void> {
-  if (url.trim().length === 0) {
-    return;
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (url.trim().length === 0 || !isHttpUrl(url)) {
+    return false;
   }
   try {
     const sdkModule = await loadZaloApis();
     if (isRecord(sdkModule) && typeof sdkModule.openWebview === 'function') {
-      await sdkModule.openWebview({ url });
-      return;
+      try {
+        await sdkModule.openWebview({ url });
+        return true;
+      } catch (error) {
+        console.warn('openWebview failed', error);
+      }
     }
     if (isRecord(sdkModule) && typeof sdkModule.openUrl === 'function') {
-      await sdkModule.openUrl({ url });
-      return;
+      try {
+        await sdkModule.openUrl({ url });
+        return true;
+      } catch (error) {
+        console.warn('openUrl failed', error);
+      }
     }
-  } catch {
-    // Fallback below for browser development or unsupported Zalo bridge.
+  } catch (error) {
+    console.warn('Zalo SDK external navigation unavailable', error);
+  }
+
+  try {
+    if (typeof window.location?.assign === 'function') {
+      window.location.assign(url);
+      return true;
+    }
+  } catch (error) {
+    console.warn('window.location.assign failed', error);
   }
 
   try {
     if (typeof window.open === 'function') {
       const opened = window.open(url, '_blank', 'noopener,noreferrer');
-      if (opened !== null) {
-        return;
-      }
+      return opened !== null;
     }
-  } catch {
-    // Final fallback below.
+  } catch (error) {
+    console.warn('window.open failed', error);
   }
-  window.location.assign(url);
+
+  return false;
 }
 
 export function getRuntimeConfig(): ZaloRuntimeConfig {

@@ -220,21 +220,21 @@ select {
 }
 
 .contact-card {
+  position: relative;
   display: grid;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
+  padding-right: 18px;
 }
 
 .contact-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 12px;
+  min-width: 0;
+  padding-right: 72px;
 }
 
 .contact-copy {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -267,13 +267,14 @@ select {
 }
 
 .company-logo {
+  position: absolute;
+  top: 18px;
+  right: 18px;
   display: block;
-  width: 76px;
+  width: 56px;
   max-width: 100%;
   height: auto;
-  border-radius: 18px;
-  align-self: start;
-  margin-top: -2px;
+  border-radius: 14px;
 }
 
 .section-block {
@@ -1080,7 +1081,9 @@ select {
   }
 
   .company-logo {
-    width: 64px;
+    width: 52px;
+    top: 16px;
+    right: 16px;
   }
 
   .service-card {
