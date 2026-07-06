@@ -301,6 +301,11 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
         return;
       }
 
+      if (method === 'GET' && url.pathname === '/api/zalo/dev/bookings') {
+        this.sendSuccess(response, this.state.listDevelopmentBookings());
+        return;
+      }
+
       if (method === 'POST' && url.pathname === '/api/zalo/dev/reset-notifications') {
         this.state.resetNotifications();
         this.sendSuccess(response, { reset: true });

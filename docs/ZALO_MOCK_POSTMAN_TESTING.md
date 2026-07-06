@@ -96,6 +96,7 @@ Mock server hiện trả:
 - `POST {{baseUrl}}/api/zalo/dev/call-next`
 - `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
 - `POST {{baseUrl}}/api/zalo/dev/complete-current`
+- `GET {{baseUrl}}/api/zalo/dev/bookings`
 - `GET {{baseUrl}}/api/zalo/dev/notifications`
 - `POST {{baseUrl}}/api/zalo/dev/reset-notifications`
 
@@ -395,6 +396,7 @@ Lưu ý:
   - `POST /api/zalo/dev/evaluate-notifications`
 - `GET /api/zalo/locations/:locationId/queue-status` không được tự tạo notification
 - `GET /api/zalo/notifications` chỉ trả notification của mock user hiện tại theo header `X-QMS-Mock-User-Id`
+- cả `GET /api/zalo/notifications` và `GET /api/zalo/dev/notifications` đều trả `recipientUserId` để tiện debug user nhận popup
 - đây là popup trong app, chưa phải tin nhắn Zalo OA/ZNS thật
 
 ## 11. Test popup notification trên Zalo App
@@ -423,11 +425,16 @@ Các bước đề xuất:
      - `POST {{baseUrl}}/api/zalo/dev/call-next`
    - gần giờ hẹn:
      - `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
+   - nếu cần debug ticket nào thuộc user nào:
+     - `GET {{baseUrl}}/api/zalo/dev/bookings`
+   - nếu cần debug notification vừa tạo thuộc user nào:
+     - `GET {{baseUrl}}/api/zalo/dev/notifications`
 
 5. quay lại Zalo App
    - app poll `GET /api/zalo/notifications` mỗi 5 giây
    - khi app/tab visible lại, app fetch notification ngay
    - popup sẽ hiện lần lượt nếu có notification mới
+   - nếu trước đó popup đã từng bị dismiss trong trình duyệt dev, bấm nút `Xóa popup đã xem` để clear cache local
 
 Kỳ vọng popup:
 

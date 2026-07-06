@@ -377,6 +377,17 @@ function persistSeenNotificationIds(ids: ReadonlySet<string>): void {
   }
 }
 
+function clearSeenNotificationIds(): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(SEEN_NOTIFICATION_STORAGE_KEY);
+  } catch {
+    // Ignore localStorage write failures in the mock UI.
+  }
+}
+
 function getNotificationPriority(notification: QmsNotificationDto): number {
   if (notification.reason === 'CALLED') {
     return 0;
@@ -1392,11 +1403,19 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       if (notificationsController.current !== controller) {
         return;
       }
+      console.debug('QMS notifications fetched', notifications.length);
       const unseen = notifications
-        .filter((notification) =>
-          !seenNotificationIds.current.has(notification.notificationId) &&
-          !queuedNotificationIds.current.has(notification.notificationId),
-        )
+        .reduce<QmsNotificationDto[]>((items, notification) => {
+          if (seenNotificationIds.current.has(notification.notificationId)) {
+            console.debug('QMS notification already dismissed', notification.notificationId);
+            return items;
+          }
+          if (queuedNotificationIds.current.has(notification.notificationId)) {
+            return items;
+          }
+          items.push(notification);
+          return items;
+        }, [])
         .sort((left, right) => {
           const priorityDelta = getNotificationPriority(left) - getNotificationPriority(right);
           if (priorityDelta !== 0) {
@@ -1411,6 +1430,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
 
       unseen.forEach((notification) => {
         queuedNotificationIds.current.add(notification.notificationId);
+        console.debug('QMS notification popup queued', notification.notificationId, notification.reason);
       });
       setPendingNotifications((current) => [...current, ...unseen]);
     } catch (caught) {
@@ -1729,9 +1749,19 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       ? 'Đang khởi tạo...'
       : runtimeState.phase === 'ready' && runtimeState.runtime === 'browser-development'
         ? 'Chế độ phát triển trình duyệt'
-        : runtimeState.phase === 'configuration-error'
+      : runtimeState.phase === 'configuration-error'
           ? 'Cấu hình Zalo Mini App chưa đầy đủ'
           : null;
+  const canShowNotificationDebugControls = runtimeState.phase === 'ready' && runtimeState.runtime === 'browser-development';
+  const clearDismissedNotifications = useCallback(() => {
+    clearSeenNotificationIds();
+    seenNotificationIds.current = new Set();
+    queuedNotificationIds.current = new Set();
+    setActiveNotification(null);
+    setPendingNotifications([]);
+    console.debug('QMS dismissed notification cache cleared');
+    void loadNotifications();
+  }, [loadNotifications]);
 
   return (
     <main className="app-shell">
@@ -1740,6 +1770,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           {runtimeMessage}
         </section>
       )}
+      {canShowNotificationDebugControls ? (
+        <div className="runtime-actions">
+          <button type="button" className="secondary-button runtime-action-button" onClick={() => void clearDismissedNotifications()}>
+            Xóa popup đã xem
+          </button>
+        </div>
+      ) : null}
       {error !== null && error.retryTarget !== 'areas' && error.retryTarget !== 'services' && error.retryTarget !== 'booking'
         ? <ErrorBanner error={error} onRetry={retry} />
         : null}

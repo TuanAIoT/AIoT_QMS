@@ -321,7 +321,7 @@ describe('mock zalo qms server', () => {
       body: JSON.stringify({ locationId: 'loc-cumta' }),
     });
 
-    const publicUserA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly locationId: string; readonly recipientUserId?: string; readonly fullName?: string }[] }>('/api/zalo/notifications', {
+    const publicUserA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly locationId: string; readonly recipientUserId: string; readonly fullName?: string }[] }>('/api/zalo/notifications', {
       headers: { 'X-QMS-Mock-User-Id': 'user-1' },
     });
     const publicUserB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED' }[] }>('/api/zalo/notifications', {
@@ -334,8 +334,8 @@ describe('mock zalo qms server', () => {
       ticketNumber: '0001',
       reason: 'CALLED',
       locationId: 'loc-cumta',
+      recipientUserId: 'user-1',
     });
-    expect('recipientUserId' in (publicUserA.body.data[0] ?? {})).toBe(false);
     expect('fullName' in (publicUserA.body.data[0] ?? {})).toBe(false);
     expect(publicUserB.body.data).toEqual([
       expect.objectContaining({
@@ -345,6 +345,39 @@ describe('mock zalo qms server', () => {
     ]);
     expect(devNotifications.body.data).toHaveLength(4);
     expect(devNotifications.body.data.map((item) => item.recipientUserId)).toEqual(['user-1', 'user-2', 'user-3', 'user-4']);
+  });
+
+  it('returns dev bookings with mockUserId for notification debugging', async () => {
+    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
+      method: 'POST',
+      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify(bookingBody()),
+    });
+
+    const bookings = await request<{ readonly ok: true; readonly data: readonly {
+      readonly ticketId: string;
+      readonly ticketNumber: string;
+      readonly fullName: string;
+      readonly locationId: string;
+      readonly serviceId: string;
+      readonly status: string;
+      readonly mockUserId: string;
+      readonly bookingDate: string;
+      readonly bookingTime: string;
+    }[] }>('/api/zalo/dev/bookings');
+
+    expect(bookings.status).toBe(200);
+    expect(bookings.body.data).toEqual([
+      expect.objectContaining({
+        ticketId: created.body.data.ticketId,
+        locationId: 'loc-cumta',
+        serviceId: 'svc-justice-1',
+        status: 'WAITING',
+        mockUserId: 'user-a',
+        bookingDate: expect.any(String),
+        bookingTime: '09:30',
+      }),
+    ]);
   });
 
   it('creates NEAR_TURN_TIME only when evaluate-notifications is called within 30 minutes', async () => {

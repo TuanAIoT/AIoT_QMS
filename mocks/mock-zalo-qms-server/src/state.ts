@@ -133,6 +133,7 @@ export interface ZaloQmsAppNotification {
   readonly ticketNumber: string;
   readonly locationId: string;
   readonly locationName: string;
+  readonly recipientUserId: string;
   readonly message: string;
   readonly status: ZaloQmsNotificationStatus;
   readonly createdAt: string;
@@ -446,12 +447,29 @@ export class MockZaloQmsState {
         ticketNumber: notification.ticketNumber,
         locationId: notification.locationId,
         locationName: notification.locationName,
+        recipientUserId: notification.recipientUserId,
         message: notification.message,
         status: notification.status,
         createdAt: notification.createdAt,
         reason: notification.reason,
       }))
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  listDevelopmentBookings(): readonly Pick<ZaloQmsTicket, 'ticketId' | 'ticketNumber' | 'fullName' | 'locationId' | 'serviceId' | 'status' | 'mockUserId' | 'bookingDate' | 'bookingTime'>[] {
+    return this.tickets
+      .map((ticket) => ({
+        ticketId: ticket.ticketId,
+        ticketNumber: ticket.ticketNumber,
+        fullName: ticket.fullName,
+        locationId: ticket.locationId,
+        serviceId: ticket.serviceId,
+        status: ticket.status,
+        mockUserId: ticket.mockUserId,
+        bookingDate: ticket.bookingDate,
+        bookingTime: ticket.bookingTime,
+      }))
+      .sort((left, right) => left.ticketNumber.localeCompare(right.ticketNumber));
   }
 
   getCurrentBooking(mockUserId: string, locationId: string): ZaloQmsTicket | null {

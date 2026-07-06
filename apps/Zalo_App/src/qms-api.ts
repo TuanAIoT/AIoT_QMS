@@ -93,6 +93,7 @@ export interface QmsNotificationDto {
   readonly ticketNumber: string;
   readonly locationId: string;
   readonly locationName: string;
+  readonly recipientUserId: string;
   readonly message: string;
   readonly reason: QmsNotificationReason;
   readonly status: QmsNotificationStatus;
@@ -437,6 +438,7 @@ function parseNotification(value: unknown): QmsNotificationDto {
     !hasText(value.ticketNumber) ||
     !hasText(value.locationId) ||
     !hasText(value.locationName) ||
+    !hasText(value.recipientUserId) ||
     !hasText(value.message) ||
     !hasText(value.createdAt)
   ) {
@@ -448,6 +450,7 @@ function parseNotification(value: unknown): QmsNotificationDto {
     ticketNumber: value.ticketNumber,
     locationId: value.locationId,
     locationName: value.locationName,
+    recipientUserId: value.recipientUserId,
     message: value.message,
     reason: parseNotificationReason(value.reason),
     status: parseNotificationStatus(value.status),

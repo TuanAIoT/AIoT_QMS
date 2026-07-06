@@ -116,6 +116,7 @@ function createNotification(overrides: Partial<QmsNotificationDto> = {}): QmsNot
     reason: 'NEAR_TURN_QUEUE',
     status: 'SENT',
     createdAt: '2026-07-01T00:12:00.000Z',
+    recipientUserId: 'mock-user-test',
     ...overrides,
   };
 }
@@ -301,6 +302,21 @@ describe('Zalo App booking flow', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await flushAsyncWork();
     expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+  });
+
+  it('skips dismissed notifications from localStorage and lets browser-development clear them', async () => {
+    const notification = createNotification({ notificationId: 'notification-dismissed' });
+    window.localStorage.setItem('qms_seen_notification_ids', JSON.stringify([notification.notificationId]));
+    const getNotifications = vi.fn(async () => [notification] as readonly QmsNotificationDto[]);
+    renderApp(createApi({ getNotifications }));
+
+    expect(await screen.findByText('Chế độ phát triển trình duyệt')).toBeTruthy();
+    await waitFor(() => expect(getNotifications).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa popup đã xem' }));
+
+    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
   });
 
   it('ignores notification API errors without crashing the app', async () => {
