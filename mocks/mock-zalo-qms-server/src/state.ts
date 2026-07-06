@@ -118,9 +118,22 @@ export interface ZaloQmsNotificationLog {
   readonly ticketNumber: string;
   readonly locationId: string;
   readonly locationName: string;
+  readonly recipientUserId: string;
   readonly fullName: string;
   readonly message: string;
   readonly channel: ZaloQmsNotificationChannel;
+  readonly status: ZaloQmsNotificationStatus;
+  readonly createdAt: string;
+  readonly reason: ZaloQmsNotificationReason;
+}
+
+export interface ZaloQmsAppNotification {
+  readonly notificationId: string;
+  readonly ticketId: string;
+  readonly ticketNumber: string;
+  readonly locationId: string;
+  readonly locationName: string;
+  readonly message: string;
   readonly status: ZaloQmsNotificationStatus;
   readonly createdAt: string;
   readonly reason: ZaloQmsNotificationReason;
@@ -424,6 +437,23 @@ export class MockZaloQmsState {
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
+  listNotificationsForUser(mockUserId: string): readonly ZaloQmsAppNotification[] {
+    return this.notifications
+      .filter((notification) => notification.recipientUserId === mockUserId)
+      .map((notification) => ({
+        notificationId: notification.notificationId,
+        ticketId: notification.ticketId,
+        ticketNumber: notification.ticketNumber,
+        locationId: notification.locationId,
+        locationName: notification.locationName,
+        message: notification.message,
+        status: notification.status,
+        createdAt: notification.createdAt,
+        reason: notification.reason,
+      }))
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
   getCurrentBooking(mockUserId: string, locationId: string): ZaloQmsTicket | null {
     const ticket = this.tickets.find((candidate) => candidate.mockUserId === mockUserId && candidate.locationId === locationId && isActiveStatus(candidate.status));
     return ticket === undefined ? null : this.toPublicTicket(ticket);
@@ -608,6 +638,7 @@ export class MockZaloQmsState {
       ticketNumber: ticket.ticketNumber,
       locationId: ticket.locationId,
       locationName: ticket.locationName,
+      recipientUserId: ticket.mockUserId,
       fullName: ticket.fullName,
       message: this.buildNotificationMessage(ticket, reason, counterName),
       channel: 'MOCK_ZALO',

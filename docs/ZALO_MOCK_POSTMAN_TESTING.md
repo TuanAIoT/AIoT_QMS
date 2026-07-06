@@ -92,6 +92,7 @@ Mock server hiện trả:
 - `GET {{baseUrl}}/api/zalo/bookings/{{ticketId}}`
 - `POST {{baseUrl}}/api/zalo/bookings/{{ticketId}}/cancel`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/queue-status`
+- `GET {{baseUrl}}/api/zalo/notifications`
 - `POST {{baseUrl}}/api/zalo/dev/call-next`
 - `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
 - `POST {{baseUrl}}/api/zalo/dev/complete-current`
@@ -393,3 +394,52 @@ Lưu ý:
   - `POST /api/zalo/dev/call-next`
   - `POST /api/zalo/dev/evaluate-notifications`
 - `GET /api/zalo/locations/:locationId/queue-status` không được tự tạo notification
+- `GET /api/zalo/notifications` chỉ trả notification của mock user hiện tại theo header `X-QMS-Mock-User-Id`
+- đây là popup trong app, chưa phải tin nhắn Zalo OA/ZNS thật
+
+## 11. Test popup notification trên Zalo App
+
+Mục tiêu:
+
+- dùng Zalo App để nhận popup mock notification ngay trong app
+- chưa gửi tin nhắn Zalo OA/ZNS thật
+
+Các bước đề xuất:
+
+1. reset mock server
+   - `POST {{baseUrl}}/api/zalo/dev/reset`
+
+2. mở Zalo App và tạo 1 booking bằng chính app
+   - app sẽ tự gửi `X-QMS-Mock-User-Id` của user hiện tại
+
+3. dùng Postman tạo thêm booking tại cùng `locationId` với các user khác
+   - ví dụ:
+     - `X-QMS-Mock-User-Id: user-b`
+     - `X-QMS-Mock-User-Id: user-c`
+     - `X-QMS-Mock-User-Id: user-d`
+
+4. kích hoạt notification mock
+   - gần lượt theo queue:
+     - `POST {{baseUrl}}/api/zalo/dev/call-next`
+   - gần giờ hẹn:
+     - `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
+
+5. quay lại Zalo App
+   - app poll `GET /api/zalo/notifications` mỗi 5 giây
+   - khi app/tab visible lại, app fetch notification ngay
+   - popup sẽ hiện lần lượt nếu có notification mới
+
+Kỳ vọng popup:
+
+- `NEAR_TURN_QUEUE`
+  - title: `Sắp đến lượt`
+- `NEAR_TURN_TIME`
+  - title: `Sắp đến giờ hẹn`
+- `CALLED`
+  - title: `Đã đến lượt`
+
+Lưu ý:
+
+- popup trong app chỉ hiện cho notification mới chưa từng hiển thị
+- app không đọc toàn bộ `dev/notifications` của mọi user
+- `GET /api/zalo/dev/notifications` vẫn dùng cho Postman/debug toàn bộ log

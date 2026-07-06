@@ -244,6 +244,11 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
         return;
       }
 
+      if (method === 'GET' && url.pathname === '/api/zalo/notifications') {
+        this.sendSuccess(response, this.state.listNotificationsForUser(getMockUserId(request)));
+        return;
+      }
+
       if (method === 'GET' && url.pathname === '/api/zalo/bookings') {
         this.sendSuccess(response, this.state.listTickets(url.searchParams.get('locationId') ?? undefined, parseTicketStatus(url.searchParams.get('status'))));
         return;

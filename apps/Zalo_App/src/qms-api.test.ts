@@ -226,4 +226,34 @@ describe('qms-api', () => {
       message: 'Tài liệu dạng link/PDF phải có url.',
     });
   });
+  it('parses filtered notification responses for the current mock user', async () => {
+    const fetchMock = vi.fn(async () =>
+      mockJsonResponse({
+        ok: true,
+        data: [
+          {
+            notificationId: 'notification-001',
+            ticketId: 'ticket-demo-001',
+            ticketNumber: '0001',
+            locationId: 'loc-cumta',
+            locationName: 'TRUNG TÂM PHỤC VỤ HÀNH CHÍNH CÔNG XÃ CƯ MTA',
+            message: 'Số thứ tự 0001 của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.',
+            reason: 'NEAR_TURN_QUEUE',
+            status: 'SENT',
+            createdAt: '2026-07-01T00:12:00.000Z',
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createQmsApiClient('http://127.0.0.1:3003');
+    await expect(api.getNotifications()).resolves.toEqual([
+      expect.objectContaining({
+        notificationId: 'notification-001',
+        reason: 'NEAR_TURN_QUEUE',
+        status: 'SENT',
+      }),
+    ]);
+  });
 });

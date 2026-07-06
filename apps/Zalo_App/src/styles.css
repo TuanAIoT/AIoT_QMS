@@ -640,6 +640,32 @@ select {
   margin-top: 0;
 }
 
+.notification-modal {
+  gap: 14px;
+}
+
+.notification-modal-kicker,
+.notification-meta {
+  margin: 0;
+}
+
+.notification-modal-kicker {
+  color: #0068ff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.notification-meta {
+  color: #5d6c82;
+  font-size: 0.88rem;
+}
+
+.notification-modal-actions {
+  grid-template-columns: 1fr;
+}
+
 .warning-card {
   border: 1px solid #ffd9b8;
   background: #fff7ed;

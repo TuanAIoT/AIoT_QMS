@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { APP_NAME, App, BOOKING_POLL_INTERVAL_MS, QUEUE_POLL_INTERVAL_MS } from './App';
 import { createQmsApiClient, QmsApiError } from './qms-api';
-import type { QmsBookingApiClient, QmsLocationDocumentDto, QmsLocationDto, QmsQueueStatusDto, QmsServiceDto, QmsTicketDto } from './qms-api';
+import type { QmsBookingApiClient, QmsLocationDocumentDto, QmsLocationDto, QmsNotificationDto, QmsQueueStatusDto, QmsServiceDto, QmsTicketDto } from './qms-api';
 import * as runtimeModule from './runtime';
 
 const LOCATIONS: readonly QmsLocationDto[] = [
@@ -105,6 +105,21 @@ function createQueueStatus(overrides: Partial<QmsQueueStatusDto> = {}): QmsQueue
   };
 }
 
+function createNotification(overrides: Partial<QmsNotificationDto> = {}): QmsNotificationDto {
+  return {
+    notificationId: 'notification-demo-001',
+    ticketId: 'ticket-demo-001',
+    ticketNumber: '0001',
+    locationId: 'loc-001',
+    locationName: LOCATIONS[0]!.locationName,
+    message: 'Số thứ tự 0001 của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.',
+    reason: 'NEAR_TURN_QUEUE',
+    status: 'SENT',
+    createdAt: '2026-07-01T00:12:00.000Z',
+    ...overrides,
+  };
+}
+
 function createApi(overrides: Partial<QmsBookingApiClient> = {}): QmsBookingApiClient {
   return {
     getLocations: vi.fn(async () => LOCATIONS),
@@ -119,6 +134,7 @@ function createApi(overrides: Partial<QmsBookingApiClient> = {}): QmsBookingApiC
     cancelTicket: vi.fn(async () => createTicket({ status: 'CANCELLED', canCancel: false })),
     getQueueStatus: vi.fn(async () => createQueueStatus()),
     getLocationDocuments: vi.fn(async () => DOCUMENTS),
+    getNotifications: vi.fn(async () => []),
     callNext: vi.fn(async () => ({ ticket: createTicket({ status: 'CALLED' }) })),
     resetDevelopmentData: vi.fn(async () => ({ reset: true as const })),
     ...overrides,
@@ -237,6 +253,65 @@ describe('Zalo App booking flow', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'https://aiots.vn' }));
 
     expect((await screen.findByRole('alert')).textContent).toContain('Không mở được liên kết. Vui lòng thử lại.');
+  });
+
+  it('shows a popup for a new NEAR_TURN_QUEUE notification and dismisses it once', async () => {
+    const notification = createNotification();
+    const getNotifications = vi.fn(async () => [notification] as readonly QmsNotificationDto[]);
+    getNotifications.mockResolvedValueOnce([notification]);
+    getNotifications.mockResolvedValueOnce([notification]);
+    getNotifications.mockResolvedValue([]);
+    renderApp(createApi({ getNotifications }));
+
+    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
+    expect(screen.getByText(notification.message)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
+    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+  });
+
+  it('shows titles for NEAR_TURN_TIME and CALLED notifications with CALLED prioritized', async () => {
+    const response = [
+      createNotification({
+        notificationId: 'notification-time',
+        reason: 'NEAR_TURN_TIME',
+        message: 'Số thứ tự 0001 của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.',
+      }),
+      createNotification({
+        notificationId: 'notification-called',
+        reason: 'CALLED',
+        message: 'Đã đến lượt số 0001. Vui lòng đến Quầy 01 để được phục vụ.',
+      }),
+    ] as readonly QmsNotificationDto[];
+    const getNotifications = vi.fn(async () => response);
+    renderApp(createApi({ getNotifications }));
+
+    expect(await screen.findByRole('heading', { name: 'Đã đến lượt' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
+    expect(await screen.findByRole('heading', { name: 'Sắp đến giờ hẹn' })).toBeTruthy();
+  });
+
+  it('does not show the same notification again after it has been dismissed', async () => {
+    const notification = createNotification({ notificationId: 'notification-repeat' });
+    const getNotifications = vi.fn(async () => [notification]);
+    renderApp(createApi({ getNotifications }));
+
+    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushAsyncWork();
+    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+  });
+
+  it('ignores notification API errors without crashing the app', async () => {
+    const getNotifications = vi.fn(async () => {
+      throw new QmsApiError('NETWORK_ERROR', 'boom');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    renderApp(createApi({ getNotifications }));
+
+    expect(await screen.findByRole('heading', { name: 'AIoT JSC QMS' })).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('defaults bookingTime to the current time rounded to the next 5-minute slot and submits HH:mm', async () => {

@@ -84,6 +84,21 @@ export interface QmsLocationDocumentDto {
   readonly updatedAt: string;
 }
 
+export type QmsNotificationReason = 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED';
+export type QmsNotificationStatus = 'SENT';
+
+export interface QmsNotificationDto {
+  readonly notificationId: string;
+  readonly ticketId: string;
+  readonly ticketNumber: string;
+  readonly locationId: string;
+  readonly locationName: string;
+  readonly message: string;
+  readonly reason: QmsNotificationReason;
+  readonly status: QmsNotificationStatus;
+  readonly createdAt: string;
+}
+
 export type QmsLocation = QmsLocationDto;
 export type QmsArea = QmsAreaDto;
 export type QmsService = QmsServiceDto;
@@ -91,6 +106,7 @@ export type QmsTicket = QmsTicketDto;
 export type QmsCounter = QmsCounterDto;
 export type QmsQueueStatus = QmsQueueStatusDto;
 export type QmsLocationDocument = QmsLocationDocumentDto;
+export type QmsNotification = QmsNotificationDto;
 
 export interface QmsBookingHistoryResponseDto {
   readonly currentBooking: QmsTicketDto | null;
@@ -123,6 +139,7 @@ export interface QmsBookingApiClient {
   cancelTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto>;
   getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto>;
   getLocationDocuments(locationId: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]>;
+  getNotifications(signal?: AbortSignal): Promise<readonly QmsNotificationDto[]>;
   callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }>;
   resetDevelopmentData(signal?: AbortSignal): Promise<{ readonly reset: true }>;
 }
@@ -398,6 +415,53 @@ function parseLocationDocuments(value: unknown): readonly QmsLocationDocumentDto
   return value.map((item) => parseLocationDocument(item));
 }
 
+function parseNotificationReason(value: unknown): QmsNotificationReason {
+  if (value === 'NEAR_TURN_QUEUE' || value === 'NEAR_TURN_TIME' || value === 'CALLED') {
+    return value;
+  }
+  throw new QmsApiError('INVALID_RESPONSE', 'Lý do thông báo không hợp lệ.');
+}
+
+function parseNotificationStatus(value: unknown): QmsNotificationStatus {
+  if (value === 'SENT') {
+    return value;
+  }
+  throw new QmsApiError('INVALID_RESPONSE', 'Trạng thái thông báo không hợp lệ.');
+}
+
+function parseNotification(value: unknown): QmsNotificationDto {
+  if (
+    !isRecord(value) ||
+    !hasText(value.notificationId) ||
+    !hasText(value.ticketId) ||
+    !hasText(value.ticketNumber) ||
+    !hasText(value.locationId) ||
+    !hasText(value.locationName) ||
+    !hasText(value.message) ||
+    !hasText(value.createdAt)
+  ) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu thông báo không hợp lệ.');
+  }
+  return {
+    notificationId: value.notificationId,
+    ticketId: value.ticketId,
+    ticketNumber: value.ticketNumber,
+    locationId: value.locationId,
+    locationName: value.locationName,
+    message: value.message,
+    reason: parseNotificationReason(value.reason),
+    status: parseNotificationStatus(value.status),
+    createdAt: value.createdAt,
+  };
+}
+
+function parseNotifications(value: unknown): readonly QmsNotificationDto[] {
+  if (!Array.isArray(value)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách thông báo không hợp lệ.');
+  }
+  return value.map((item) => parseNotification(item));
+}
+
 function parseTickets(value: unknown): readonly QmsTicketDto[] {
   if (!Array.isArray(value)) {
     throw new QmsApiError('INVALID_RESPONSE', 'Danh sách booking không hợp lệ.');
@@ -533,6 +597,10 @@ export class HttpQmsApiClient implements QmsBookingApiClient {
     return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/documents`, parseLocationDocuments, {
       signal,
     });
+  }
+
+  getNotifications(signal?: AbortSignal): Promise<readonly QmsNotificationDto[]> {
+    return this.request('api/zalo/notifications', parseNotifications, { signal });
   }
 
   callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }> {

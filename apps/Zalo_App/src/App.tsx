@@ -7,6 +7,7 @@ import {
   type QmsBookingApiClient,
   type QmsLocationDocumentDto,
   type QmsLocationDto,
+  type QmsNotificationDto,
   type QmsQueueStatusDto,
   type QmsServiceDto,
   type QmsTicketDto,
@@ -25,6 +26,7 @@ export const ORGANIZATION_ADDRESS = 'VPGD: Số A21-TT9 Đường Foresa 1 KĐT 
 
 export const QUEUE_POLL_INTERVAL_MS = 3_000;
 export const BOOKING_POLL_INTERVAL_MS = 5_000;
+export const NOTIFICATION_POLL_INTERVAL_MS = 5_000;
 
 type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue' | 'documents-locations' | 'documents';
 type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | 'documents' | null;
@@ -72,6 +74,8 @@ interface BookingSuggestionState {
   readonly suggestedDate: string;
   readonly suggestedTime: string;
 }
+
+const SEEN_NOTIFICATION_STORAGE_KEY = 'qms_seen_notification_ids';
 
 interface AppProps {
   readonly apiClient?: QmsBookingApiClient;
@@ -346,6 +350,53 @@ function clearAbortController(controllerRef: { current: AbortController | null }
   controllerRef.current = null;
 }
 
+function loadSeenNotificationIds(): Set<string> {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return new Set();
+  }
+  try {
+    const rawValue = window.localStorage.getItem(SEEN_NOTIFICATION_STORAGE_KEY);
+    if (rawValue === null) {
+      return new Set();
+    }
+    const parsed = JSON.parse(rawValue) as unknown;
+    return Array.isArray(parsed) ? new Set(parsed.filter(hasText)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function persistSeenNotificationIds(ids: ReadonlySet<string>): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(SEEN_NOTIFICATION_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Ignore localStorage write failures in the mock UI.
+  }
+}
+
+function getNotificationPriority(notification: QmsNotificationDto): number {
+  if (notification.reason === 'CALLED') {
+    return 0;
+  }
+  if (notification.reason === 'NEAR_TURN_QUEUE') {
+    return 1;
+  }
+  return 2;
+}
+
+function getNotificationTitle(notification: QmsNotificationDto): string {
+  if (notification.reason === 'CALLED') {
+    return 'Đã đến lượt';
+  }
+  if (notification.reason === 'NEAR_TURN_TIME') {
+    return 'Sắp đến giờ hẹn';
+  }
+  return 'Sắp đến lượt';
+}
+
 function useAutoRefresh(enabled: boolean, intervalMs: number, onRefresh: () => void): void {
   const refreshRef = useRef(onRefresh);
 
@@ -532,6 +583,29 @@ function BookingSuggestionModal({
         <div className="booking-modal-actions">
           <button type="button" className="secondary-button booking-modal-button" onClick={onDismiss}>Chọn lại</button>
           <button type="button" className="primary-button booking-modal-button" onClick={onAccept}>Dùng giờ đề xuất</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function NotificationPopup({
+  notification,
+  onDismiss,
+}: {
+  readonly notification: QmsNotificationDto;
+  readonly onDismiss: () => void;
+}) {
+  const title = getNotificationTitle(notification);
+  return (
+    <section className="booking-modal-backdrop" role="presentation">
+      <div className="booking-modal notification-modal" role="alertdialog" aria-modal="true" aria-labelledby="notification-popup-title">
+        <p className="notification-modal-kicker">Thông báo mới</p>
+        <h2 id="notification-popup-title">{title}</h2>
+        <p>{notification.message}</p>
+        <div className="notification-meta">{formatDateTime(notification.createdAt)}</div>
+        <div className="booking-modal-actions notification-modal-actions">
+          <button type="button" className="primary-button booking-modal-button" onClick={onDismiss}>Đã hiểu</button>
         </div>
       </div>
     </section>
@@ -1093,11 +1167,16 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [bookingToastMessage, setBookingToastMessage] = useState<string | null>(null);
   const [bookingSuggestion, setBookingSuggestion] = useState<BookingSuggestionState | null>(null);
   const [externalLinkErrorMessage, setExternalLinkErrorMessage] = useState<string | null>(null);
+  const [activeNotification, setActiveNotification] = useState<QmsNotificationDto | null>(null);
+  const [pendingNotifications, setPendingNotifications] = useState<readonly QmsNotificationDto[]>([]);
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const queueController = useRef<AbortController | null>(null);
   const documentsController = useRef<AbortController | null>(null);
+  const notificationsController = useRef<AbortController | null>(null);
+  const seenNotificationIds = useRef<Set<string>>(loadSeenNotificationIds());
+  const queuedNotificationIds = useRef<Set<string>>(new Set());
   const [historySyncMessage, setHistorySyncMessage] = useState<string | null>(null);
   const [queueSyncMessage, setQueueSyncMessage] = useState<string | null>(null);
   const navigate = useCallback((nextScreen: Screen) => {
@@ -1304,6 +1383,47 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
   }, [api, locations]);
 
+  const loadNotifications = useCallback(async () => {
+    clearAbortController(notificationsController);
+    const controller = new AbortController();
+    notificationsController.current = controller;
+    try {
+      const notifications = await api.getNotifications(controller.signal);
+      if (notificationsController.current !== controller) {
+        return;
+      }
+      const unseen = notifications
+        .filter((notification) =>
+          !seenNotificationIds.current.has(notification.notificationId) &&
+          !queuedNotificationIds.current.has(notification.notificationId),
+        )
+        .sort((left, right) => {
+          const priorityDelta = getNotificationPriority(left) - getNotificationPriority(right);
+          if (priorityDelta !== 0) {
+            return priorityDelta;
+          }
+          return left.createdAt.localeCompare(right.createdAt);
+        });
+
+      if (unseen.length === 0) {
+        return;
+      }
+
+      unseen.forEach((notification) => {
+        queuedNotificationIds.current.add(notification.notificationId);
+      });
+      setPendingNotifications((current) => [...current, ...unseen]);
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        console.warn('Notification sync skipped', caught);
+      }
+    } finally {
+      if (notificationsController.current === controller) {
+        notificationsController.current = null;
+      }
+    }
+  }, [api]);
+
   useEffect(() => {
     requestController.current = new AbortController();
     return () => {
@@ -1311,6 +1431,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       clearAbortController(historyController);
       clearAbortController(queueController);
       clearAbortController(documentsController);
+      clearAbortController(notificationsController);
       requestController.current = null;
     };
   }, []);
@@ -1391,6 +1512,19 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     };
   }, [bookingToastMessage]);
 
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  useEffect(() => {
+    if (activeNotification !== null || pendingNotifications.length === 0) {
+      return;
+    }
+    const [nextNotification, ...remaining] = pendingNotifications;
+    setActiveNotification(nextNotification ?? null);
+    setPendingNotifications(remaining);
+  }, [activeNotification, pendingNotifications]);
+
   useAutoRefresh(screen === 'history' && selectedLocation !== null, BOOKING_POLL_INTERVAL_MS, () => {
     if (selectedLocation !== null) {
       void loadHistory(selectedLocation.id, 'background');
@@ -1401,6 +1535,10 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     if (selectedLocation !== null) {
       void loadQueue(selectedLocation.id, 'background');
     }
+  });
+
+  useAutoRefresh(true, NOTIFICATION_POLL_INTERVAL_MS, () => {
+    void loadNotifications();
   });
 
   const createBooking = useCallback(async () => {
@@ -1528,6 +1666,16 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         setExternalLinkErrorMessage('Không mở được liên kết. Vui lòng thử lại.');
       });
   }, []);
+
+  const dismissNotification = useCallback(() => {
+    if (activeNotification === null) {
+      return;
+    }
+    queuedNotificationIds.current.delete(activeNotification.notificationId);
+    seenNotificationIds.current.add(activeNotification.notificationId);
+    persistSeenNotificationIds(seenNotificationIds.current);
+    setActiveNotification(null);
+  }, [activeNotification]);
 
   const openNationalPortal = useCallback(() => {
     void openExternalUrl('https://dichvucong.gov.vn/')
@@ -1726,6 +1874,12 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         />
       ) : null}
       {loading === 'bootstrap' ? <LoadingState label="Đang tải danh mục..." /> : null}
+      {activeNotification === null ? null : (
+        <NotificationPopup
+          notification={activeNotification}
+          onDismiss={dismissNotification}
+        />
+      )}
     </main>
   );
 }
