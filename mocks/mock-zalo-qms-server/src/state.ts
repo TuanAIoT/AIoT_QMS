@@ -62,7 +62,7 @@ export type ZaloQmsTicketStatus = 'WAITING' | 'CALLED' | 'SERVING' | 'COMPLETED'
 export type ZaloQmsCounterStatus = 'OPEN' | 'CLOSED';
 export type ZaloQmsNotificationChannel = 'MOCK_ZALO';
 export type ZaloQmsNotificationStatus = 'SENT';
-export type ZaloQmsNotificationReason = 'NEAR_TURN' | 'CALLED';
+export type ZaloQmsNotificationReason = 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED';
 export type ZaloQmsDocumentType = 'LINK' | 'PDF' | 'TEXT';
 
 export interface ZaloQmsTicket {
@@ -502,11 +502,18 @@ export class MockZaloQmsState {
       next.updatedAt = toIso();
       counter.currentTicketId = next.ticketId;
       counter.updatedAt = toIso();
-      this.createNotificationIfNeeded(next, 'CALLED');
-      this.createNearTurnNotifications(next.locationId, next.ticketNumber);
+      this.createNotificationIfNeeded(next, 'CALLED', counter.counterName);
+      this.createNearTurnQueueNotifications(counter.locationId, counter.serviceId);
       return this.toPublicTicket(next);
     }
     return null;
+  }
+
+  evaluateNotifications(locationId: string): readonly ZaloQmsNotificationLog[] {
+    locationById(locationId);
+    this.createNearTurnQueueNotificationsForLocation(locationId);
+    this.createNearTurnTimeNotifications(locationId);
+    return this.listNotifications();
   }
 
   completeCurrent(locationId: string): ZaloQmsTicket | null {
@@ -558,26 +565,38 @@ export class MockZaloQmsState {
     return { ticketId: ticket.ticketId, ticketNumber: ticket.ticketNumber, serviceName: ticket.serviceName };
   }
 
-  private createNearTurnNotifications(locationId: string, calledTicketNumber: string): void {
-    const calledNumber = Number.parseInt(calledTicketNumber, 10);
-    if (Number.isNaN(calledNumber)) {
-      return;
-    }
-    const waitingTickets = this.tickets
-      .filter((ticket) => ticket.locationId === locationId && ticket.status === 'WAITING')
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-    for (const ticket of waitingTickets) {
-      const ticketNumber = Number.parseInt(ticket.ticketNumber, 10);
-      if (Number.isNaN(ticketNumber)) {
-        continue;
-      }
-      if (ticketNumber - calledNumber <= 3) {
-        this.createNotificationIfNeeded(ticket, 'NEAR_TURN');
-      }
+  private createNearTurnQueueNotificationsForLocation(locationId: string): void {
+    const counters = this.countersByLocation.get(locationId) ?? [];
+    for (const counter of counters) {
+      this.createNearTurnQueueNotifications(counter.locationId, counter.serviceId);
     }
   }
 
-  private createNotificationIfNeeded(ticket: StoredTicket, reason: ZaloQmsNotificationReason): void {
+  private createNearTurnQueueNotifications(locationId: string, serviceId: string): void {
+    const waitingTickets = this.tickets
+      .filter((ticket) => ticket.locationId === locationId && ticket.serviceId === serviceId && ticket.status === 'WAITING')
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+
+    waitingTickets.slice(0, 3).forEach((ticket) => {
+      this.createNotificationIfNeeded(ticket, 'NEAR_TURN_QUEUE');
+    });
+  }
+
+  private createNearTurnTimeNotifications(locationId: string): void {
+    const thresholdMs = 30 * 60_000;
+    const now = Date.now();
+    this.tickets
+      .filter((ticket) => ticket.locationId === locationId && isActiveStatus(ticket.status))
+      .forEach((ticket) => {
+        const bookingAt = parseBookingDateTime(ticket.bookingDate, ticket.bookingTime);
+        const diffMs = bookingAt - now;
+        if (diffMs >= 0 && diffMs <= thresholdMs) {
+          this.createNotificationIfNeeded(ticket, 'NEAR_TURN_TIME');
+        }
+      });
+  }
+
+  private createNotificationIfNeeded(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string): void {
     const alreadyExists = this.notifications.some((notification) => notification.ticketId === ticket.ticketId && notification.reason === reason);
     if (alreadyExists) {
       return;
@@ -590,7 +609,7 @@ export class MockZaloQmsState {
       locationId: ticket.locationId,
       locationName: ticket.locationName,
       fullName: ticket.fullName,
-      message: this.buildNotificationMessage(ticket, reason),
+      message: this.buildNotificationMessage(ticket, reason, counterName),
       channel: 'MOCK_ZALO',
       status: 'SENT',
       createdAt,
@@ -598,11 +617,14 @@ export class MockZaloQmsState {
     });
   }
 
-  private buildNotificationMessage(ticket: StoredTicket, reason: ZaloQmsNotificationReason): string {
+  private buildNotificationMessage(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string): string {
     if (reason === 'CALLED') {
-      return `Xin chào ${ticket.fullName}, phiếu #${ticket.ticketNumber} tại ${ticket.locationName} đang được gọi.`;
+      return `Đã đến lượt số ${ticket.ticketNumber}. Vui lòng đến ${counterName ?? 'quầy phục vụ'} để được phục vụ.`;
     }
-    return `Xin chào ${ticket.fullName}, phiếu #${ticket.ticketNumber} tại ${ticket.locationName} sắp đến lượt.`;
+    if (reason === 'NEAR_TURN_TIME') {
+      return `Số thứ tự ${ticket.ticketNumber} của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.`;
+    }
+    return `Số thứ tự ${ticket.ticketNumber} của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`;
   }
 
   private toPublicTicket(ticket: StoredTicket): ZaloQmsTicket {

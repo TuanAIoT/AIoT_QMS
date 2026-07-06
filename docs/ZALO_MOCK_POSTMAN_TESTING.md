@@ -93,6 +93,7 @@ Mock server hiện trả:
 - `POST {{baseUrl}}/api/zalo/bookings/{{ticketId}}/cancel`
 - `GET {{baseUrl}}/api/zalo/locations/{{locationId}}/queue-status`
 - `POST {{baseUrl}}/api/zalo/dev/call-next`
+- `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
 - `POST {{baseUrl}}/api/zalo/dev/complete-current`
 - `GET {{baseUrl}}/api/zalo/dev/notifications`
 - `POST {{baseUrl}}/api/zalo/dev/reset-notifications`
@@ -314,10 +315,34 @@ Kỳ vọng:
 
 - queue status vẫn là dữ liệu chung theo location
 - không lộ `fullName` trong queue status
-- notification logs có thể phát sinh `CALLED` hoặc `NEAR_TURN`
+- notification logs có thể phát sinh `CALLED` hoặc `NEAR_TURN_QUEUE`
 - `GET /queue-status` không tự làm đổi trạng thái ticket
 
-### 8.10 hoàn thành số hiện tại thủ công
+### 8.10 đánh giá notification theo thời gian đặt
+
+- `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
+
+Body:
+
+```json
+{
+  "locationId": "loc-cumta"
+}
+```
+
+Sau đó gọi:
+
+- `GET {{baseUrl}}/api/zalo/dev/notifications`
+
+Kỳ vọng:
+
+- endpoint này không gọi số và không đổi trạng thái queue
+- chỉ tạo thêm mock log khi ticket đủ điều kiện
+- `NEAR_TURN_TIME`: ticket còn khoảng 30 phút tới `bookingDate + bookingTime`
+- không tạo trùng theo `ticketId + reason`
+- đây chỉ là mock log mô phỏng gửi Zalo OA/ZNS, chưa gửi tin Zalo thật
+
+### 8.11 hoàn thành số hiện tại thủ công
 
 - `POST {{baseUrl}}/api/zalo/dev/complete-current`
 
@@ -334,7 +359,7 @@ Kỳ vọng:
 - ticket đang `SERVING` tại location chuyển sang `COMPLETED`
 - quầy về trạng thái trống để lần `call-next` tiếp theo gọi ticket mới
 
-### 8.11 lấy tài liệu của đơn vị
+### 8.12 lấy tài liệu của đơn vị
 
 1. `GET {{baseUrl}}/api/zalo/locations`
 2. chọn `locationId`
@@ -352,3 +377,19 @@ Kỳ vọng:
 - `BACKEND_CONFIRMATION_REQUIRED`: backend thật sẽ thay `X-QMS-Mock-User-Id` bằng Zalo `openId` hay định danh nào
 - `BACKEND_CONFIRMATION_REQUIRED`: quy tắc active booking theo `user + location` có áp dụng đúng các status `WAITING | CALLED | SERVING`
 - `BACKEND_CONFIRMATION_REQUIRED`: contract `bookingTime` có giữ định dạng `HH:mm` hay chuyển sang ISO datetime
+
+## 10. Notification reasons trong mock hiện tại
+
+- `NEAR_TURN_QUEUE`
+  - message: `Số thứ tự {ticketNumber} của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`
+- `NEAR_TURN_TIME`
+  - message: `Số thứ tự {ticketNumber} của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.`
+- `CALLED`
+  - message: `Đã đến lượt số {ticketNumber}. Vui lòng đến {counterName} để được phục vụ.`
+
+Lưu ý:
+
+- mock notification chỉ được tạo khi gọi API chủ động:
+  - `POST /api/zalo/dev/call-next`
+  - `POST /api/zalo/dev/evaluate-notifications`
+- `GET /api/zalo/locations/:locationId/queue-status` không được tự tạo notification

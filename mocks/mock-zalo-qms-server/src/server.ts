@@ -309,6 +309,15 @@ class NativeMockZaloQmsServer implements MockZaloQmsServer {
         return;
       }
 
+      if (method === 'POST' && url.pathname === '/api/zalo/dev/evaluate-notifications') {
+        const locationId = requireOptionalLocationId(await readJson(request));
+        if (locationId === undefined) {
+          throw new MockZaloQmsError(400, 'INVALID_REQUEST', 'locationId không hợp lệ.');
+        }
+        this.sendSuccess(response, { notifications: this.state.evaluateNotifications(locationId) });
+        return;
+      }
+
       if (method === 'POST' && url.pathname === '/api/zalo/dev/complete-current') {
         const locationId = requireOptionalLocationId(await readJson(request));
         if (locationId === undefined) {
