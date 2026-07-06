@@ -94,6 +94,7 @@ export interface QmsNotificationDto {
   readonly locationId: string;
   readonly locationName: string;
   readonly recipientUserId: string;
+  readonly aheadCount?: number;
   readonly message: string;
   readonly reason: QmsNotificationReason;
   readonly status: QmsNotificationStatus;
@@ -451,6 +452,7 @@ function parseNotification(value: unknown): QmsNotificationDto {
     locationId: value.locationId,
     locationName: value.locationName,
     recipientUserId: value.recipientUserId,
+    ...(typeof value.aheadCount === 'number' ? { aheadCount: value.aheadCount } : {}),
     message: value.message,
     reason: parseNotificationReason(value.reason),
     status: parseNotificationStatus(value.status),

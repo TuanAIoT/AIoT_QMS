@@ -276,7 +276,7 @@ describe('mock zalo qms server', () => {
     expect(notifications.body.data).toEqual([]);
   });
 
-  it('creates CALLED and NEAR_TURN_QUEUE notifications without duplicates', async () => {
+  it('creates CALLED and NEAR_TURN_QUEUE notifications by aheadCount without duplicates', async () => {
     for (let index = 1; index <= 4; index += 1) {
       await request('/api/zalo/bookings', {
         method: 'POST',
@@ -289,22 +289,25 @@ describe('mock zalo qms server', () => {
       method: 'POST',
       body: JSON.stringify({ locationId: 'loc-cumta' }),
     });
-    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly message: string; readonly recipientUserId: string }[] }>('/api/zalo/dev/notifications');
+    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly message: string; readonly recipientUserId: string; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
 
     expect(firstCall.body.data.ticket?.ticketNumber).toBe('0001');
     expect(firstCall.body.data.ticket?.status).toBe('SERVING');
-    expect(notifications.body.data).toHaveLength(4);
+    expect(notifications.body.data).toHaveLength(3);
     expect(notifications.body.data.find((item) => item.reason === 'CALLED')).toMatchObject({
       ticketNumber: '0001',
       recipientUserId: 'user-1',
       message: 'Đã đến lượt số 0001. Vui lòng đến Quầy 01 để được phục vụ.',
     });
-    expect(notifications.body.data.filter((item) => item.reason === 'NEAR_TURN_QUEUE').map((item) => item.ticketNumber)).toEqual(['0002', '0003', '0004']);
+    expect(notifications.body.data.filter((item) => item.reason === 'NEAR_TURN_QUEUE')).toEqual([
+      expect.objectContaining({ ticketNumber: '0003', aheadCount: 1 }),
+      expect.objectContaining({ ticketNumber: '0004', aheadCount: 2 }),
+    ]);
 
     await request('/api/zalo/dev/evaluate-notifications', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
-    const secondNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED' }[] }>('/api/zalo/dev/notifications');
+    const secondNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
 
-    expect(secondNotifications.body.data).toHaveLength(4);
+    expect(secondNotifications.body.data).toHaveLength(3);
   });
 
   it('filters public notifications by X-QMS-Mock-User-Id while dev notifications stay global', async () => {
@@ -321,13 +324,13 @@ describe('mock zalo qms server', () => {
       body: JSON.stringify({ locationId: 'loc-cumta' }),
     });
 
-    const publicUserA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly locationId: string; readonly recipientUserId: string; readonly fullName?: string }[] }>('/api/zalo/notifications', {
+    const publicUserA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly locationId: string; readonly recipientUserId: string; readonly aheadCount?: number; readonly fullName?: string }[] }>('/api/zalo/notifications', {
       headers: { 'X-QMS-Mock-User-Id': 'user-1' },
     });
-    const publicUserB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED' }[] }>('/api/zalo/notifications', {
+    const publicUserB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/notifications', {
       headers: { 'X-QMS-Mock-User-Id': 'user-4' },
     });
-    const devNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly recipientUserId: string }[] }>('/api/zalo/dev/notifications');
+    const devNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly recipientUserId: string; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
 
     expect(publicUserA.body.data).toHaveLength(1);
     expect(publicUserA.body.data[0]).toMatchObject({
@@ -341,10 +344,11 @@ describe('mock zalo qms server', () => {
       expect.objectContaining({
         ticketNumber: '0004',
         reason: 'NEAR_TURN_QUEUE',
+        aheadCount: 2,
       }),
     ]);
-    expect(devNotifications.body.data).toHaveLength(4);
-    expect(devNotifications.body.data.map((item) => item.recipientUserId)).toEqual(['user-1', 'user-2', 'user-3', 'user-4']);
+    expect(devNotifications.body.data).toHaveLength(3);
+    expect(devNotifications.body.data.map((item) => item.recipientUserId)).toEqual(['user-1', 'user-3', 'user-4']);
   });
 
   it('returns dev bookings with mockUserId for notification debugging', async () => {
@@ -411,6 +415,37 @@ describe('mock zalo qms server', () => {
       message: 'Số thứ tự 0001 của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.',
     });
     expect(notifications.body.data.some((item) => item.locationId === 'loc-aiot' && item.reason === 'NEAR_TURN_TIME')).toBe(false);
+  });
+
+  it('creates a new NEAR_TURN_QUEUE notification when aheadCount drops from 2 to 1', async () => {
+    for (let index = 1; index <= 4; index += 1) {
+      await request('/api/zalo/bookings', {
+        method: 'POST',
+        headers: { 'X-QMS-Mock-User-Id': `queue-user-${index}` },
+        body: JSON.stringify(bookingBody({ fullName: `Queue ${index}`, bookingTime: `11:${String((index - 1) * 5).padStart(2, '0')}` })),
+      });
+    }
+
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    await request('/api/zalo/dev/complete-current', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+    await request('/api/zalo/dev/call-next', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'loc-cumta' }),
+    });
+
+    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
+    const ticket0004QueueNotifications = notifications.body.data.filter((item) => item.ticketNumber === '0004' && item.reason === 'NEAR_TURN_QUEUE');
+
+    expect(ticket0004QueueNotifications).toEqual([
+      expect.objectContaining({ aheadCount: 2 }),
+      expect.objectContaining({ aheadCount: 1 }),
+    ]);
   });
 
   it('resets notification logs independently', async () => {

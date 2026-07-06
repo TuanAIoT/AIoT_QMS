@@ -242,6 +242,7 @@ describe('qms-api', () => {
             status: 'SENT',
             createdAt: '2026-07-01T00:12:00.000Z',
             recipientUserId: 'mock-user-test',
+            aheadCount: 2,
           },
         ],
       }),
@@ -255,6 +256,7 @@ describe('qms-api', () => {
         reason: 'NEAR_TURN_QUEUE',
         status: 'SENT',
         recipientUserId: 'mock-user-test',
+        aheadCount: 2,
       }),
     ]);
   });

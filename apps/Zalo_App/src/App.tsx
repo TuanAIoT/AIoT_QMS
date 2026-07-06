@@ -27,6 +27,7 @@ export const ORGANIZATION_ADDRESS = 'VPGD: Số A21-TT9 Đường Foresa 1 KĐT 
 export const QUEUE_POLL_INTERVAL_MS = 3_000;
 export const BOOKING_POLL_INTERVAL_MS = 5_000;
 export const NOTIFICATION_POLL_INTERVAL_MS = 5_000;
+export const TOAST_AUTO_DISMISS_MS = 5_000;
 
 type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue' | 'documents-locations' | 'documents';
 type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | 'documents' | null;
@@ -76,6 +77,13 @@ interface BookingSuggestionState {
 }
 
 const SEEN_NOTIFICATION_STORAGE_KEY = 'qms_seen_notification_ids';
+
+interface AppToast {
+  readonly toastId: string;
+  readonly title: string;
+  readonly message: string;
+  readonly sourceNotificationId?: string;
+}
 
 interface AppProps {
   readonly apiClient?: QmsBookingApiClient;
@@ -408,6 +416,19 @@ function getNotificationTitle(notification: QmsNotificationDto): string {
   return 'Sắp đến lượt';
 }
 
+function isModalNotification(notification: QmsNotificationDto): boolean {
+  return notification.reason === 'CALLED';
+}
+
+function toToastModel(notification: QmsNotificationDto): AppToast {
+  return {
+    toastId: `notification-${notification.notificationId}`,
+    title: getNotificationTitle(notification),
+    message: notification.message,
+    sourceNotificationId: notification.notificationId,
+  };
+}
+
 function useAutoRefresh(enabled: boolean, intervalMs: number, onRefresh: () => void): void {
   const refreshRef = useRef(onRefresh);
 
@@ -620,6 +641,31 @@ function NotificationPopup({
         </div>
       </div>
     </section>
+  );
+}
+
+function NotificationToast({
+  toast,
+  onDismiss,
+}: {
+  readonly toast: AppToast;
+  readonly onDismiss: (toastId: string) => void;
+}) {
+  return (
+    <article className="notification-toast" role="status" aria-live="polite">
+      <div className="notification-toast-copy">
+        <strong>{toast.title}</strong>
+        <p>{toast.message}</p>
+      </div>
+      <button
+        type="button"
+        className="notification-toast-close"
+        aria-label={`Đóng ${toast.title}`}
+        onClick={() => onDismiss(toast.toastId)}
+      >
+        ×
+      </button>
+    </article>
   );
 }
 
@@ -1180,6 +1226,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [externalLinkErrorMessage, setExternalLinkErrorMessage] = useState<string | null>(null);
   const [activeNotification, setActiveNotification] = useState<QmsNotificationDto | null>(null);
   const [pendingNotifications, setPendingNotifications] = useState<readonly QmsNotificationDto[]>([]);
+  const [toastQueue, setToastQueue] = useState<readonly AppToast[]>([]);
   const bookingInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -1526,11 +1573,30 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     }
     const timeoutId = window.setTimeout(() => {
       setBookingToastMessage(null);
-    }, 4000);
+    }, TOAST_AUTO_DISMISS_MS);
     return () => {
       window.clearTimeout(timeoutId);
     };
   }, [bookingToastMessage]);
+
+  useEffect(() => {
+    if (toastQueue.length === 0) {
+      return;
+    }
+    const timers = toastQueue.map((toast) =>
+      window.setTimeout(() => {
+        setToastQueue((current) => current.filter((item) => item.toastId !== toast.toastId));
+        if (toast.sourceNotificationId !== undefined) {
+          queuedNotificationIds.current.delete(toast.sourceNotificationId);
+          seenNotificationIds.current.add(toast.sourceNotificationId);
+          persistSeenNotificationIds(seenNotificationIds.current);
+        }
+      }, TOAST_AUTO_DISMISS_MS),
+    );
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+    };
+  }, [toastQueue]);
 
   useEffect(() => {
     void loadNotifications();
@@ -1541,6 +1607,11 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       return;
     }
     const [nextNotification, ...remaining] = pendingNotifications;
+    if (nextNotification !== undefined && !isModalNotification(nextNotification)) {
+      setToastQueue((current) => [...current, toToastModel(nextNotification)].slice(-3));
+      setPendingNotifications(remaining);
+      return;
+    }
     setActiveNotification(nextNotification ?? null);
     setPendingNotifications(remaining);
   }, [activeNotification, pendingNotifications]);
@@ -1591,6 +1662,14 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       setCurrentBooking(booking);
       setLocationActiveBooking(booking);
       setBookingHistory((current) => [booking, ...current.filter((item) => item.ticketId !== booking.ticketId)]);
+      setToastQueue((current) => [
+        ...current,
+        {
+          toastId: `booking-success-${booking.ticketId}`,
+          title: 'Đặt số thành công',
+          message: `Bạn đã đặt số ${booking.ticketNumber} thành công cho ${booking.serviceName}.`,
+        },
+      ].slice(-3));
       navigate('current-booking');
     } catch (caught) {
       setBookingToastMessage(mapApiError(caught, 'booking').message);
@@ -1697,6 +1776,18 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setActiveNotification(null);
   }, [activeNotification]);
 
+  const dismissToast = useCallback((toastId: string) => {
+    setToastQueue((current) => {
+      const toast = current.find((item) => item.toastId === toastId);
+      if (toast?.sourceNotificationId !== undefined) {
+        queuedNotificationIds.current.delete(toast.sourceNotificationId);
+        seenNotificationIds.current.add(toast.sourceNotificationId);
+        persistSeenNotificationIds(seenNotificationIds.current);
+      }
+      return current.filter((item) => item.toastId !== toastId);
+    });
+  }, []);
+
   const openNationalPortal = useCallback(() => {
     void openExternalUrl('https://dichvucong.gov.vn/')
       .then((opened) => {
@@ -1759,6 +1850,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     queuedNotificationIds.current = new Set();
     setActiveNotification(null);
     setPendingNotifications([]);
+    setToastQueue([]);
     console.debug('QMS dismissed notification cache cleared');
     void loadNotifications();
   }, [loadNotifications]);
@@ -1911,6 +2003,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         />
       ) : null}
       {loading === 'bootstrap' ? <LoadingState label="Đang tải danh mục..." /> : null}
+      {toastQueue.length === 0 ? null : (
+        <section className="notification-toast-stack" aria-label="Thông báo nhanh">
+          {toastQueue.map((toast) => (
+            <NotificationToast key={toast.toastId} toast={toast} onDismiss={dismissToast} />
+          ))}
+        </section>
+      )}
       {activeNotification === null ? null : (
         <NotificationPopup
           notification={activeNotification}

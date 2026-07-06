@@ -117,6 +117,7 @@ function createNotification(overrides: Partial<QmsNotificationDto> = {}): QmsNot
     status: 'SENT',
     createdAt: '2026-07-01T00:12:00.000Z',
     recipientUserId: 'mock-user-test',
+    aheadCount: 2,
     ...overrides,
   };
 }
@@ -209,6 +210,11 @@ async function flushAsyncWork(): Promise<void> {
   await Promise.resolve();
 }
 
+async function flushUiWithTimers(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+  await flushAsyncWork();
+}
+
 describe('Zalo App booking flow', () => {
   afterEach(() => {
     cleanup();
@@ -256,21 +262,23 @@ describe('Zalo App booking flow', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Không mở được liên kết. Vui lòng thử lại.');
   });
 
-  it('shows a popup for a new NEAR_TURN_QUEUE notification and dismisses it once', async () => {
+  it('shows a toast for a new NEAR_TURN_QUEUE notification and auto dismisses it', async () => {
+    vi.useFakeTimers();
     const notification = createNotification();
     const getNotifications = vi.fn(async () => [notification] as readonly QmsNotificationDto[]);
-    getNotifications.mockResolvedValueOnce([notification]);
-    getNotifications.mockResolvedValueOnce([notification]);
-    getNotifications.mockResolvedValue([]);
     renderApp(createApi({ getNotifications }));
 
-    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
+    await flushUiWithTimers();
     expect(screen.getByText(notification.message)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
-    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+    expect(screen.getByText(notification.message)).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushAsyncWork();
+    expect(screen.queryByText(notification.message)).toBeNull();
   });
 
-  it('shows titles for NEAR_TURN_TIME and CALLED notifications with CALLED prioritized', async () => {
+  it('shows a toast for NEAR_TURN_TIME and a modal for CALLED with CALLED prioritized', async () => {
+    vi.useFakeTimers();
     const response = [
       createNotification({
         notificationId: 'notification-time',
@@ -286,22 +294,27 @@ describe('Zalo App booking flow', () => {
     const getNotifications = vi.fn(async () => response);
     renderApp(createApi({ getNotifications }));
 
-    expect(await screen.findByRole('heading', { name: 'Đã đến lượt' })).toBeTruthy();
+    await flushUiWithTimers();
+    expect(screen.getByText('Đã đến lượt')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(screen.getByRole('heading', { name: 'Đã đến lượt' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
-    expect(await screen.findByRole('heading', { name: 'Sắp đến giờ hẹn' })).toBeTruthy();
+    await flushUiWithTimers();
+    expect(screen.getByText('Số thứ tự 0001 của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
-  it('does not show the same notification again after it has been dismissed', async () => {
+  it('does not show the same notification again after toast auto dismisses it', async () => {
+    vi.useFakeTimers();
     const notification = createNotification({ notificationId: 'notification-repeat' });
     const getNotifications = vi.fn(async () => [notification]);
     renderApp(createApi({ getNotifications }));
 
-    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Đã hiểu' }));
-    vi.useFakeTimers();
+    await flushUiWithTimers();
+    expect(screen.getByText(notification.message)).toBeTruthy();
     await vi.advanceTimersByTimeAsync(5_000);
-    await flushAsyncWork();
-    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+    await flushUiWithTimers();
+    expect(screen.queryByText(notification.message)).toBeNull();
   });
 
   it('skips dismissed notifications from localStorage and lets browser-development clear them', async () => {
@@ -312,11 +325,11 @@ describe('Zalo App booking flow', () => {
 
     expect(await screen.findByText('Chế độ phát triển trình duyệt')).toBeTruthy();
     await waitFor(() => expect(getNotifications).toHaveBeenCalled());
-    expect(screen.queryByRole('heading', { name: 'Sắp đến lượt' })).toBeNull();
+    expect(screen.queryByText(notification.message)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Xóa popup đã xem' }));
 
-    expect(await screen.findByRole('heading', { name: 'Sắp đến lượt' })).toBeTruthy();
+    expect(await screen.findByText(notification.message)).toBeTruthy();
   });
 
   it('ignores notification API errors without crashing the app', async () => {
@@ -328,6 +341,26 @@ describe('Zalo App booking flow', () => {
 
     expect(await screen.findByRole('heading', { name: 'AIoT JSC QMS' })).toBeTruthy();
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('shows a booking success toast for 5 seconds after create booking succeeds', async () => {
+    const api = createApi({
+      getCurrentBooking: vi.fn(async () => null),
+      createBooking: vi.fn(async () => createTicket({ ticketId: 'ticket-demo-002', ticketNumber: '0002', canCancel: true })),
+    });
+    renderApp(api);
+
+    await openBookingForm();
+    await fillBookingForm();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận đặt số' }));
+    await flushUiWithTimers();
+
+    expect(screen.getByText('Đặt số thành công')).toBeTruthy();
+    expect(screen.getByText(/Bạn đã đặt số 0002 thành công/)).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushAsyncWork();
+    expect(screen.queryByText('Đặt số thành công')).toBeNull();
   });
 
   it('defaults bookingTime to the current time rounded to the next 5-minute slot and submits HH:mm', async () => {

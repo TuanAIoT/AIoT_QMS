@@ -383,10 +383,17 @@ Kỳ vọng:
 ## 10. Notification reasons trong mock hiện tại
 
 - `NEAR_TURN_QUEUE`
-  - message: `Số thứ tự {ticketNumber} của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`
+  - toast 5 giây trong app
+  - có thể lặp lại theo `aheadCount`
+  - `aheadCount = 2`
+    - message: `Số thứ tự {ticketNumber} của bạn còn 2 số nữa sẽ đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`
+  - `aheadCount = 1`
+    - message: `Số thứ tự {ticketNumber} của bạn còn 1 số nữa sẽ đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`
 - `NEAR_TURN_TIME`
+  - toast 5 giây trong app
   - message: `Số thứ tự {ticketNumber} của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.`
 - `CALLED`
+  - popup quan trọng trong app
   - message: `Đã đến lượt số {ticketNumber}. Vui lòng đến {counterName} để được phục vụ.`
 
 Lưu ý:
@@ -397,6 +404,7 @@ Lưu ý:
 - `GET /api/zalo/locations/:locationId/queue-status` không được tự tạo notification
 - `GET /api/zalo/notifications` chỉ trả notification của mock user hiện tại theo header `X-QMS-Mock-User-Id`
 - cả `GET /api/zalo/notifications` và `GET /api/zalo/dev/notifications` đều trả `recipientUserId` để tiện debug user nhận popup
+- `NEAR_TURN_QUEUE` chống trùng theo `ticketId + reason + aheadCount`
 - đây là popup trong app, chưa phải tin nhắn Zalo OA/ZNS thật
 
 ## 11. Test popup notification trên Zalo App
@@ -425,6 +433,9 @@ Các bước đề xuất:
      - `POST {{baseUrl}}/api/zalo/dev/call-next`
    - gần giờ hẹn:
      - `POST {{baseUrl}}/api/zalo/dev/evaluate-notifications`
+   - để test nhắc lại còn 1 số:
+     - `POST {{baseUrl}}/api/zalo/dev/complete-current`
+     - `POST {{baseUrl}}/api/zalo/dev/call-next`
    - nếu cần debug ticket nào thuộc user nào:
      - `GET {{baseUrl}}/api/zalo/dev/bookings`
    - nếu cần debug notification vừa tạo thuộc user nào:
@@ -439,14 +450,16 @@ Các bước đề xuất:
 Kỳ vọng popup:
 
 - `NEAR_TURN_QUEUE`
-  - title: `Sắp đến lượt`
+  - toast title: `Sắp đến lượt`
 - `NEAR_TURN_TIME`
-  - title: `Sắp đến giờ hẹn`
+  - toast title: `Sắp đến giờ hẹn`
 - `CALLED`
-  - title: `Đã đến lượt`
+  - popup title: `Đã đến lượt`
 
 Lưu ý:
 
 - popup trong app chỉ hiện cho notification mới chưa từng hiển thị
+- toast reminder tự đóng sau 5 giây và cũng được mark dismissed theo `notificationId`
+- nếu cùng ticket đi từ `aheadCount=2` xuống `aheadCount=1` thì app vẫn có toast mới vì mock server tạo notificationId mới
 - app không đọc toàn bộ `dev/notifications` của mọi user
 - `GET /api/zalo/dev/notifications` vẫn dùng cho Postman/debug toàn bộ log

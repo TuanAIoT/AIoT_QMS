@@ -119,6 +119,7 @@ export interface ZaloQmsNotificationLog {
   readonly locationId: string;
   readonly locationName: string;
   readonly recipientUserId: string;
+  readonly aheadCount?: number;
   readonly fullName: string;
   readonly message: string;
   readonly channel: ZaloQmsNotificationChannel;
@@ -134,6 +135,7 @@ export interface ZaloQmsAppNotification {
   readonly locationId: string;
   readonly locationName: string;
   readonly recipientUserId: string;
+  readonly aheadCount?: number;
   readonly message: string;
   readonly status: ZaloQmsNotificationStatus;
   readonly createdAt: string;
@@ -448,6 +450,7 @@ export class MockZaloQmsState {
         locationId: notification.locationId,
         locationName: notification.locationName,
         recipientUserId: notification.recipientUserId,
+        ...(notification.aheadCount === undefined ? {} : { aheadCount: notification.aheadCount }),
         message: notification.message,
         status: notification.status,
         createdAt: notification.createdAt,
@@ -580,6 +583,7 @@ export class MockZaloQmsState {
       current.status = 'COMPLETED';
       current.canCancel = false;
       current.updatedAt = toIso();
+      this.createNearTurnQueueNotificationsForLocation(locationId);
       return this.toPublicTicket(current);
     }
     return null;
@@ -625,8 +629,11 @@ export class MockZaloQmsState {
       .filter((ticket) => ticket.locationId === locationId && ticket.serviceId === serviceId && ticket.status === 'WAITING')
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 
-    waitingTickets.slice(0, 3).forEach((ticket) => {
-      this.createNotificationIfNeeded(ticket, 'NEAR_TURN_QUEUE');
+    waitingTickets.forEach((ticket, index) => {
+      const aheadCount = index;
+      if (aheadCount >= 1 && aheadCount <= 2) {
+        this.createNotificationIfNeeded(ticket, 'NEAR_TURN_QUEUE', undefined, aheadCount);
+      }
     });
   }
 
@@ -644,8 +651,12 @@ export class MockZaloQmsState {
       });
   }
 
-  private createNotificationIfNeeded(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string): void {
-    const alreadyExists = this.notifications.some((notification) => notification.ticketId === ticket.ticketId && notification.reason === reason);
+  private createNotificationIfNeeded(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string, aheadCount?: number): void {
+    const alreadyExists = this.notifications.some((notification) =>
+      notification.ticketId === ticket.ticketId &&
+      notification.reason === reason &&
+      notification.aheadCount === aheadCount,
+    );
     if (alreadyExists) {
       return;
     }
@@ -657,8 +668,9 @@ export class MockZaloQmsState {
       locationId: ticket.locationId,
       locationName: ticket.locationName,
       recipientUserId: ticket.mockUserId,
+      ...(aheadCount === undefined ? {} : { aheadCount }),
       fullName: ticket.fullName,
-      message: this.buildNotificationMessage(ticket, reason, counterName),
+      message: this.buildNotificationMessage(ticket, reason, counterName, aheadCount),
       channel: 'MOCK_ZALO',
       status: 'SENT',
       createdAt,
@@ -666,12 +678,18 @@ export class MockZaloQmsState {
     });
   }
 
-  private buildNotificationMessage(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string): string {
+  private buildNotificationMessage(ticket: StoredTicket, reason: ZaloQmsNotificationReason, counterName?: string, aheadCount?: number): string {
     if (reason === 'CALLED') {
       return `Đã đến lượt số ${ticket.ticketNumber}. Vui lòng đến ${counterName ?? 'quầy phục vụ'} để được phục vụ.`;
     }
     if (reason === 'NEAR_TURN_TIME') {
       return `Số thứ tự ${ticket.ticketNumber} của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.`;
+    }
+    if (aheadCount === 2) {
+      return `Số thứ tự ${ticket.ticketNumber} của bạn còn 2 số nữa sẽ đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`;
+    }
+    if (aheadCount === 1) {
+      return `Số thứ tự ${ticket.ticketNumber} của bạn còn 1 số nữa sẽ đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`;
     }
     return `Số thứ tự ${ticket.ticketNumber} của bạn sắp đến lượt. Vui lòng chuẩn bị có mặt tại quầy.`;
   }
