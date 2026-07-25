@@ -1,23 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  createQmsApiClient,
-  QmsApiError,
   type QmsAreaDto,
-  type QmsBookingApiClient,
   type QmsLocationDocumentDto,
   type QmsLocationDto,
   type QmsNotificationDto,
+  type QmsProcedureDto,
   type QmsQueueStatusDto,
+  type QmsServiceCounterDto,
   type QmsServiceDto,
   type QmsTicketDto,
-} from './qms-api';
+  type QmsTicketStatus,
+  createAppDataSources,
+  type AppDataSources,
+  QmsApiError,
+} from './data-sources';
+import { getTicketStatusLabel } from './queue-model';
 import QRCode from './qrcode';
 import { getRuntimeConfig, initializeZaloRuntime, openExternalUrl, type ZaloRuntimeState } from './runtime';
+import { getZaloUserPrefill, requestZaloPhoneNumber } from './zalo-user';
 import './styles.css';
 
 export const APP_NAME = 'AIoT JSC QMS';
-export const APP_SUBTITLE = 'Ứng dụng đặt số và tra cứu online';
+export const APP_SUBTITLE = 'Ứng dụng đặt số và tra cứu trực tuyến';
 export const ORGANIZATION_NAME = 'Công ty Cổ phần hệ thống AIoT';
 export const ORGANIZATION_WEBSITE = 'https://aiots.vn';
 export const ORGANIZATION_EMAIL = 'aiot@aiots.vn';
@@ -26,14 +31,18 @@ export const ORGANIZATION_ADDRESS = 'VPGD: Số A21-TT9 Đường Foresa 1 KĐT 
 
 export const QUEUE_POLL_INTERVAL_MS = 3_000;
 export const BOOKING_POLL_INTERVAL_MS = 5_000;
-export const NOTIFICATION_POLL_INTERVAL_MS = 5_000;
 export const TOAST_AUTO_DISMISS_MS = 5_000;
+const BACKEND_PENDING_MESSAGE = 'Chức năng đang được cập nhật.';
+// Temporarily disabled until backend booking schedule API is available.
+export const BOOKING_SCHEDULE_ENABLED = false;
 
 type Screen = 'home' | 'locations' | 'booking' | 'current-booking' | 'history' | 'queue' | 'documents-locations' | 'documents';
 type LoadingTarget = 'bootstrap' | 'locations' | 'areas' | 'services' | 'booking' | 'queue' | 'history' | 'booking-detail' | 'documents' | null;
 type RetryTarget = Exclude<LoadingTarget, null>;
 type RefreshMode = 'initial' | 'background';
 type TimePickerMode = 'select' | 'native';
+type ZaloUserInfoStatus = 'idle' | 'loading' | 'success' | 'permission-denied' | 'unsupported' | 'error';
+type ZaloPhoneStatus = 'idle' | 'loading' | 'success' | 'permission-denied' | 'unsupported' | 'token-only' | 'error';
 
 interface UiError {
   readonly code: 'CONFIGURATION_ERROR' | 'REQUEST_ABORTED' | 'AUTH_FAILED' | 'SCHEMA_ERROR' | 'NETWORK_ERROR';
@@ -43,6 +52,7 @@ interface UiError {
 
 interface LocationModel {
   readonly id: string;
+  readonly backendId: string;
   readonly name: string;
   readonly address: string;
 }
@@ -54,6 +64,7 @@ interface AreaModel {
 
 interface ServiceModel {
   readonly id: string;
+  readonly backendId: string;
   readonly name: string;
   readonly code: string;
   readonly areaId: string;
@@ -67,6 +78,7 @@ interface LocationDocumentModel {
   readonly documentType: 'LINK' | 'PDF' | 'TEXT';
   readonly url: string | null;
   readonly content: string | null;
+  readonly mediaContent: string | null;
   readonly updatedAt: string;
 }
 
@@ -86,12 +98,24 @@ interface AppToast {
 }
 
 interface AppProps {
-  readonly apiClient?: QmsBookingApiClient;
+  readonly dataSources?: AppDataSources;
   readonly initializeRuntime?: () => Promise<ZaloRuntimeState>;
 }
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function isSafeExternalUrl(value: string | null | undefined): value is string {
+  if (!hasText(value)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function formatDateTime(value: string): string {
@@ -303,40 +327,289 @@ function buildBookingSuggestionState(
   };
 }
 
+function mapLocation(dto: QmsLocationDto): LocationModel {
+  return {
+    id: dto.locationId.trim(),
+    backendId: (dto.organizationId ?? dto.locationId).trim(),
+    name: dto.locationName.trim(),
+    address: dto.address.trim(),
+  };
+}
+
+function mapService(dto: QmsServiceDto): ServiceModel {
+  return { id: dto.serviceId.trim(), backendId: (dto.backendServiceId ?? dto.serviceId).trim(), name: dto.serviceName.trim(), code: dto.serviceCode.trim(), areaId: dto.areaId.trim(), description: dto.description };
+}
+
 function mapLocationDocument(dto: QmsLocationDocumentDto): LocationDocumentModel {
   return {
-    id: dto.documentId,
-    title: dto.title,
+    id: dto.documentId.trim(),
+    title: dto.title.trim(),
     description: dto.description,
     documentType: dto.documentType,
     url: dto.url,
     content: dto.content,
+    mediaContent: dto.mediaContent ?? null,
     updatedAt: dto.updatedAt,
   };
 }
 
-function mapLocation(dto: QmsLocationDto): LocationModel {
-  return { id: dto.locationId, name: dto.locationName, address: dto.address };
+function isImageMediaUrl(value: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(value);
 }
 
-function mapArea(dto: QmsAreaDto): AreaModel {
-  return { id: dto.areaId, name: dto.areaName };
+function isVideoMediaUrl(value: string): boolean {
+  return /\.(?:mp4|webm|ogg)(?:[?#].*)?$/i.test(value);
 }
 
-function mapService(dto: QmsServiceDto): ServiceModel {
-  return { id: dto.serviceId, name: dto.serviceName, code: dto.serviceCode, areaId: dto.areaId, description: dto.description };
+function mergeTicketStatus(
+  current: QmsTicketDto,
+  refreshed: QmsTicketDto,
+): QmsTicketDto {
+  return {
+    ...current,
+    ...refreshed,
+
+    ticketId: hasText(refreshed.ticketId)
+      ? refreshed.ticketId
+      : current.ticketId,
+
+    ticketNumber: hasText(refreshed.ticketNumber)
+      ? refreshed.ticketNumber
+      : current.ticketNumber,
+
+    locationId: hasText(refreshed.locationId)
+      ? refreshed.locationId
+      : current.locationId,
+
+    locationName: hasText(refreshed.locationName)
+      ? refreshed.locationName
+      : current.locationName,
+
+    areaId: hasText(refreshed.areaId)
+      ? refreshed.areaId
+      : current.areaId,
+
+    areaName: hasText(refreshed.areaName)
+      ? refreshed.areaName
+      : current.areaName,
+
+    serviceId: hasText(refreshed.serviceId)
+      ? refreshed.serviceId
+      : current.serviceId,
+
+    serviceName: hasText(refreshed.serviceName)
+      ? refreshed.serviceName
+      : current.serviceName,
+
+    fullName: hasText(refreshed.fullName)
+      ? refreshed.fullName
+      : current.fullName,
+
+    bookingDate: hasText(refreshed.bookingDate)
+      ? refreshed.bookingDate
+      : current.bookingDate,
+
+    bookingTime: hasText(refreshed.bookingTime)
+      ? refreshed.bookingTime
+      : current.bookingTime,
+
+    createdAt: hasText(refreshed.createdAt)
+      ? refreshed.createdAt
+      : current.createdAt,
+
+    updatedAt: hasText(refreshed.updatedAt)
+      ? refreshed.updatedAt
+      : current.updatedAt,
+
+    checkInExpiresAt: hasText(refreshed.checkInExpiresAt)
+      ? refreshed.checkInExpiresAt
+      : current.checkInExpiresAt,
+
+    qrPayload: hasText(refreshed.qrPayload)
+      ? refreshed.qrPayload
+      : current.qrPayload,
+
+    canCancel: refreshed.canCancel,
+
+    /*
+     * Mảng rỗng từ server là dữ liệu hợp lệ:
+     * nghĩa là không còn phiếu chờ trước.
+     */
+    previousWaitingTickets:
+      refreshed.previousWaitingTickets,
+
+    /*
+     * Số điện thoại chỉ tồn tại trong phiên frontend.
+     * Response ticket-status không được làm mất field này.
+     */
+    ...(hasText(current.submittedPhoneNumber)
+      ? {
+          submittedPhoneNumber:
+            current.submittedPhoneNumber,
+        }
+      : {}),
+
+    ...(hasText(refreshed.counterObjectId)
+      ? {
+          counterObjectId:
+            refreshed.counterObjectId,
+        }
+      : hasText(current.counterObjectId)
+        ? {
+            counterObjectId:
+              current.counterObjectId,
+          }
+        : {}),
+
+    ...(hasText(refreshed.counterId)
+      ? {
+          counterId: refreshed.counterId,
+        }
+      : hasText(current.counterId)
+        ? {
+            counterId: current.counterId,
+          }
+        : {}),
+
+    ...(hasText(refreshed.counterName)
+      ? {
+          counterName: refreshed.counterName,
+        }
+      : hasText(current.counterName)
+        ? {
+            counterName: current.counterName,
+          }
+        : {}),
+
+    ...(refreshed.currentNumber !== undefined
+      ? {
+          currentNumber: refreshed.currentNumber,
+        }
+      : current.currentNumber !== undefined
+        ? {
+            currentNumber: current.currentNumber,
+          }
+        : {}),
+
+    ...(refreshed.waitingCount !== undefined
+      ? {
+          waitingCount: refreshed.waitingCount,
+        }
+      : current.waitingCount !== undefined
+        ? {
+            waitingCount: current.waitingCount,
+          }
+        : {}),
+
+    ...(refreshed.priorityLevel !== undefined
+      ? {
+          priorityLevel: refreshed.priorityLevel,
+        }
+      : current.priorityLevel !== undefined
+        ? {
+            priorityLevel: current.priorityLevel,
+          }
+        : {}),
+  };
+}
+interface CounterTicketNumberModel {
+  readonly ticketId: string;
+  readonly ticketNumber: string;
+  readonly status: QmsTicketStatus;
+  readonly isCurrentUser: boolean;
+}
+
+function compareTicketNumber(
+  left: string,
+  right: string,
+): number {
+  const leftNumber = Number(left);
+  const rightNumber = Number(right);
+
+  if (
+    Number.isFinite(leftNumber) &&
+    Number.isFinite(rightNumber)
+  ) {
+    return leftNumber - rightNumber;
+  }
+
+  return left.localeCompare(right, 'vi-VN', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
+function getCounterTicketNumbers(
+  ticket: QmsTicketDto,
+): readonly CounterTicketNumberModel[] {
+  const previousTickets =
+    ticket.previousWaitingTickets
+      .filter(
+        (previousTicket) =>
+          previousTicket.status === 'WAITING' &&
+          hasText(previousTicket.ticketNumber),
+      )
+      .map(
+        (
+          previousTicket,
+        ): CounterTicketNumberModel => ({
+          ticketId: previousTicket.ticketId,
+          ticketNumber:
+            previousTicket.ticketNumber,
+          status: previousTicket.status,
+          isCurrentUser: false,
+        }),
+      );
+
+  const currentTicket = hasText(ticket.ticketNumber)
+    ? [
+        {
+          ticketId: ticket.ticketId,
+          ticketNumber: ticket.ticketNumber,
+          status: ticket.status,
+          isCurrentUser: true,
+        } satisfies CounterTicketNumberModel,
+      ]
+    : [];
+
+  return [...previousTickets, ...currentTicket]
+    .filter(
+      (item, index, items) =>
+        items.findIndex(
+          (candidate) =>
+            candidate.ticketId === item.ticketId,
+        ) === index,
+    )
+    .sort((left, right) =>
+      compareTicketNumber(
+        left.ticketNumber,
+        right.ticketNumber,
+      ),
+    );
+}
+
+function getWaitingBeforeCount(
+  ticket: QmsTicketDto,
+): number {
+  return ticket.previousWaitingTickets.filter(
+    (previousTicket) =>
+      previousTicket.status === 'WAITING',
+  ).length;
 }
 
 function mapApiError(error: unknown, retryTarget: RetryTarget): UiError {
   if (error instanceof QmsApiError) {
+    if (error.serverCode === 'BACKEND_NOT_SUPPORTED') {
+      return { code: 'CONFIGURATION_ERROR', message: BACKEND_PENDING_MESSAGE, retryTarget };
+    }
+    if (error.serverCode === 'BACKEND_FORBIDDEN') {
+      return { code: 'CONFIGURATION_ERROR', message: 'Tài khoản chưa được cấp quyền truy cập dữ liệu.', retryTarget };
+    }
     if (error.kind === 'CONFIGURATION_ERROR') {
       return { code: 'CONFIGURATION_ERROR', message: error.message, retryTarget };
     }
     if (error.kind === 'REQUEST_ABORTED') {
       return { code: 'REQUEST_ABORTED', message: error.message, retryTarget };
-    }
-    if (error.kind === 'HTTP_ERROR' && error.status === 401) {
-      return { code: 'AUTH_FAILED', message: error.message, retryTarget };
     }
     if (error.kind === 'HTTP_ERROR' && error.serverCode === 'ACTIVE_BOOKING_EXISTS') {
       return {
@@ -346,11 +619,14 @@ function mapApiError(error: unknown, retryTarget: RetryTarget): UiError {
       };
     }
     if (error.kind === 'INVALID_RESPONSE') {
-      return { code: 'SCHEMA_ERROR', message: 'Dữ liệu từ máy chủ thử nghiệm không đúng định dạng.', retryTarget };
+      return { code: 'SCHEMA_ERROR', message: 'Không tải được dữ liệu.', retryTarget };
     }
-    return { code: 'NETWORK_ERROR', message: error.message, retryTarget };
+    if (error.kind === 'HTTP_ERROR' && hasText(error.message)) {
+      return { code: 'NETWORK_ERROR', message: error.message, retryTarget };
+    }
+    return { code: 'NETWORK_ERROR', message: 'Không thể kết nối đến máy chủ. Vui lòng thử lại.', retryTarget };
   }
-  return { code: 'NETWORK_ERROR', message: 'Không kết nối được máy chủ thử nghiệm.', retryTarget };
+  return { code: 'NETWORK_ERROR', message: 'Không tải được dữ liệu.', retryTarget };
 }
 
 function clearAbortController(controllerRef: { current: AbortController | null }): void {
@@ -385,27 +661,6 @@ function persistSeenNotificationIds(ids: ReadonlySet<string>): void {
   }
 }
 
-function clearSeenNotificationIds(): void {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return;
-  }
-  try {
-    window.localStorage.removeItem(SEEN_NOTIFICATION_STORAGE_KEY);
-  } catch {
-    // Ignore localStorage write failures in the mock UI.
-  }
-}
-
-function getNotificationPriority(notification: QmsNotificationDto): number {
-  if (notification.reason === 'CALLED') {
-    return 0;
-  }
-  if (notification.reason === 'NEAR_TURN_QUEUE') {
-    return 1;
-  }
-  return 2;
-}
-
 function getNotificationTitle(notification: QmsNotificationDto): string {
   if (notification.reason === 'CALLED') {
     return 'Đã đến lượt';
@@ -429,7 +684,11 @@ function toToastModel(notification: QmsNotificationDto): AppToast {
   };
 }
 
-function useAutoRefresh(enabled: boolean, intervalMs: number, onRefresh: () => void): void {
+function useAutoRefresh(
+  enabled: boolean,
+  intervalMs: number,
+  onRefresh: () => void,
+): void {
   const refreshRef = useRef(onRefresh);
 
   useEffect(() => {
@@ -444,58 +703,71 @@ function useAutoRefresh(enabled: boolean, intervalMs: number, onRefresh: () => v
     const runRefresh = (): void => {
       refreshRef.current();
     };
-    const intervalId = window.setInterval(runRefresh, intervalMs);
+
+    runRefresh();
+
+    const intervalId = window.setInterval(
+      runRefresh,
+      intervalMs,
+    );
+
     const handleVisibilityChange = (): void => {
       if (document.visibilityState === 'visible') {
         runRefresh();
       }
     };
+
     const handleFocus = (): void => {
       runRefresh();
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
+    document.addEventListener(
+      'visibilitychange',
+      handleVisibilityChange,
+    );
+
+    window.addEventListener(
+      'focus',
+      handleFocus,
+    );
 
     return () => {
       window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
+
+      document.removeEventListener(
+        'visibilitychange',
+        handleVisibilityChange,
+      );
+
+      window.removeEventListener(
+        'focus',
+        handleFocus,
+      );
     };
   }, [enabled, intervalMs]);
 }
 
-function HomeBanner({ onGoBooking, onGoHistory, onGoQueue }: { readonly onGoBooking: () => void; readonly onGoHistory: () => void; readonly onGoQueue: () => void; }) {
+const HOME_ACTION_ICONS = {
+  booking: '/icons/booking.svg',
+  history: '/icons/booked-ticket.svg',
+  queue: '/icons/queue-status.svg',
+  documents: '/icons/documents.svg',
+  portal: '/icons/public-service.svg',
+} as const;
+
+function MenuIcon({ type }: { readonly type: keyof typeof HOME_ACTION_ICONS }) {
   return (
-    <section className="home-screen">
-      <div className="experiment-badge">Chế độ thử nghiệm</div>
-      <header className="hero-banner">
-        <div>
-          <h1>{APP_NAME}</h1>
-          <p className="hero-subtitle">{APP_SUBTITLE}</p>
-        </div>
-      </header>
-      <section className="menu-grid">
-        <button type="button" className="menu-card" onClick={onGoBooking}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📅</span><strong>Đặt số trực tuyến</strong></span><span>Chọn đơn vị và lĩnh vực</span></button>
-        <button type="button" className="menu-card" onClick={onGoHistory}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📘</span><strong>Số đã đặt</strong></span><span>Xem phiếu đang hoạt động</span></button>
-        <button type="button" className="menu-card" onClick={onGoQueue}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🌐</span><strong>Tình hình số thứ tự</strong></span><span>Theo dõi quầy và số chờ</span></button>
-      </section>
-      <section className="section-block">
-        <article className="contact-card">
-          <div className="contact-copy">
-            <strong>{ORGANIZATION_NAME}</strong>
-            <p>Website: <a href={ORGANIZATION_WEBSITE} target="_blank" rel="noreferrer">{ORGANIZATION_WEBSITE}</a></p>
-            <p>Email: <a className="plain-contact-link" href={`mailto:${ORGANIZATION_EMAIL}`}>{ORGANIZATION_EMAIL}</a></p>
-            <p>Hotline/Zalo:{' '}{ORGANIZATION_HOTLINES.map((phone, index) => <span key={phone}>{index > 0 ? ' | ' : ''}<a className="plain-contact-link" href={`tel:${phone.replace(/\s+/g, '')}`}>{phone}</a></span>)}</p>
-            <p>{ORGANIZATION_ADDRESS}</p>
-          </div>
-          <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
-        </article>
-      </section>
-    </section>
+    <span className="home-action-icon">
+      <img src={HOME_ACTION_ICONS[type]} alt="" aria-hidden="true" />
+    </span>
   );
 }
-void HomeBanner;
+
+type DocumentsTab = 'documents' | 'procedures';
+
+function BackIcon() {
+  return <img className="back-button-icon" src="/icons/back.svg" alt="" aria-hidden="true" />;
+}
 
 function HomeBannerV2({
   onGoBooking,
@@ -518,27 +790,26 @@ function HomeBannerV2({
 }) {
   return (
     <section className="home-screen">
-      <div className="experiment-badge">Chế độ thử nghiệm</div>
       <header className="hero-banner">
         <div className="hero-copy">
           <h1>{APP_NAME}</h1>
           <p className="hero-subtitle">{APP_SUBTITLE}</p>
         </div>
-        <img className="hero-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
+        <img className="hero-logo" src="/branding/aiot-logo.png" alt="Logo AIoT" />
       </header>
       <section className="menu-grid">
-        <button type="button" className="menu-card" onClick={onGoBooking}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📋</span><strong>Đặt số trực tuyến</strong></span><span>Chọn đơn vị và lĩnh vực</span></button>
-        <button type="button" className="menu-card" onClick={onGoHistory}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📘</span><strong>Số đã đặt</strong></span><span>Xem phiếu đang hoạt động</span></button>
-        <button type="button" className="menu-card" onClick={onGoQueue}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🌐</span><strong>Tình hình số thứ tự</strong></span><span>Theo dõi quầy và số chờ</span></button>
-        <button type="button" className="menu-card" onClick={onGoDocuments}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">📄</span><strong>Xem tài liệu của đơn vị</strong></span><span>Hướng dẫn hồ sơ, biểu mẫu và tài liệu liên quan</span></button>
-        <button type="button" className="menu-card" onClick={onOpenNationalPortal}><span className="menu-card-heading"><span className="menu-card-icon" aria-hidden="true">🏛️</span><strong>Cổng dịch vụ công quốc gia</strong></span><span>Mở dichvucong.gov.vn trong ứng dụng</span></button>
+        <button type="button" className="menu-card" onClick={onGoBooking}><span className="menu-card-heading"><MenuIcon type="booking" /><strong>Đặt số trực tuyến</strong></span><span>Chọn đơn vị và dịch vụ</span></button>
+        <button type="button" className="menu-card" onClick={onGoHistory}><span className="menu-card-heading"><MenuIcon type="history" /><strong>Số đã đặt</strong></span><span>Xem phiếu bạn đã đặt</span></button>
+        <button type="button" className="menu-card" onClick={onGoQueue}><span className="menu-card-heading"><MenuIcon type="queue" /><strong>Tình hình số thứ tự</strong></span><span>Theo dõi số của bạn</span></button>
+        <button type="button" className="menu-card" onClick={onGoDocuments}><span className="menu-card-heading"><MenuIcon type="documents" /><strong>Xem tài liệu của đơn vị</strong></span><span>Hướng dẫn hồ sơ, biểu mẫu và tài liệu liên quan</span></button>
+        <button type="button" className="menu-card" onClick={onOpenNationalPortal}><span className="menu-card-heading"><MenuIcon type="portal" /><strong>Cổng dịch vụ công quốc gia</strong></span><span>Mở trang Dịch vụ công trong ứng dụng</span></button>
       </section>
       {externalLinkErrorMessage === null ? null : <BookingToast message={externalLinkErrorMessage} onClose={onDismissExternalLinkError} />}
       <section className="section-block">
         <article className="contact-card">
           <div className="contact-header">
             <strong>{ORGANIZATION_NAME}</strong>
-            <img className="company-logo" src="/aiot-logo-placeholder.png" alt="Logo AIoT" />
+            <img className="company-logo" src="/branding/aiot-logo.png" alt="Logo AIoT" />
           </div>
           <div className="contact-copy">
             <p>Website: <button type="button" className="plain-contact-button" onClick={onOpenWebsite}>{ORGANIZATION_WEBSITE}</button></p>
@@ -568,14 +839,14 @@ function ErrorBanner({ error, onRetry }: { readonly error: UiError; readonly onR
     <section className="error-banner" role="alert">
       <strong>
         {error.code === 'CONFIGURATION_ERROR'
-          ? 'Cấu hình chưa đầy đủ'
+          ? (error.message === 'Không thể đăng nhập máy chủ.' ? 'Không thể đăng nhập máy chủ' : 'Không tải được dữ liệu')
           : error.code === 'REQUEST_ABORTED'
             ? 'Yêu cầu đã bị hủy'
             : error.code === 'AUTH_FAILED'
               ? 'Xác thực không thành công'
               : error.code === 'SCHEMA_ERROR'
-                ? 'Dữ liệu từ máy chủ thử nghiệm không đúng định dạng'
-                : 'Không kết nối được máy chủ thử nghiệm'}
+                ? 'Không tải được dữ liệu'
+                : 'Không thể kết nối đến máy chủ'}
       </strong>
       <p>{error.message}</p>
       <button type="button" onClick={onRetry}>Thử lại</button>
@@ -673,6 +944,32 @@ function LoadingState({ label }: { readonly label: string }) {
   return <section className="loading-card" role="status" aria-live="polite"><p>{label}</p></section>;
 }
 
+function FeatureUnavailableScreen({
+  title,
+  subtitle,
+  onBack,
+}: {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly onBack: () => void;
+}) {
+  return (
+    <section className="flow-screen">
+      <header className="screen-header">
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
+        <div>
+          <p className="screen-title">{title}</p>
+          <h1>{subtitle ?? 'Chức năng đang được cập nhật'}</h1>
+          <p>{BACKEND_PENDING_MESSAGE}</p>
+        </div>
+      </header>
+      <article className="empty-card">
+        <p>{BACKEND_PENDING_MESSAGE}</p>
+      </article>
+    </section>
+  );
+}
+
 function SyncNote({ message }: { readonly message: string }) {
   return <p className="sync-note" role="status">{message}</p>;
 }
@@ -687,14 +984,15 @@ function LocationPicker({
   return (
     <section className="section-block">
       <SectionTitle title="Chọn đơn vị" />
+      {locations.length === 0 ? <article className="empty-card"><p>Chưa có dữ liệu.</p></article> : null}
       <div className="location-list">
         {locations.map((location) => (
           <button key={location.id} type="button" className="location-card" onClick={() => onSelect(location)}>
             <span className="location-copy">
               <strong>{location.name}</strong>
-              <span>{location.address}</span>
+              {hasText(location.address) ? <span>{location.address}</span> : null}
             </span>
-            <span className="location-arrow" aria-hidden="true">→</span>
+            <span className="location-arrow" aria-hidden="true">›</span>
           </button>
         ))}
       </div>
@@ -704,25 +1002,30 @@ function LocationPicker({
 
 function BookingScreen({
   location,
-  areas,
   services,
   activeBooking,
-  selectedAreaId,
   selectedServiceId,
   fullName,
+  phoneNumber,
+  dateOfBirth,
   bookingDate,
   bookingTime,
-  loadingArea,
   loadingService,
   submitting,
   cancellingBooking,
-  areaError,
   serviceError,
+  userInfoStatus,
+  phoneStatus,
+  phoneMessage,
+  userInfoMessage,
   bookingToastMessage,
   onBack,
-  onSelectArea,
   onSelectService,
   onFullNameChange,
+  onPhoneNumberChange,
+  onDateOfBirthChange,
+  onRequestUserInfo,
+  onRequestPhoneNumber,
   onBookingDateChange,
   onBookingTimeChange,
   onCancelActiveBooking,
@@ -731,25 +1034,30 @@ function BookingScreen({
   onRetry,
 }: {
   readonly location: LocationModel;
-  readonly areas: readonly AreaModel[];
   readonly services: readonly ServiceModel[];
   readonly activeBooking: QmsTicketDto | null;
-  readonly selectedAreaId: string;
   readonly selectedServiceId: string;
   readonly fullName: string;
+  readonly phoneNumber: string;
+  readonly dateOfBirth: string;
   readonly bookingDate: string;
   readonly bookingTime: string;
-  readonly loadingArea: boolean;
   readonly loadingService: boolean;
   readonly submitting: boolean;
   readonly cancellingBooking: boolean;
-  readonly areaError: UiError | null;
   readonly serviceError: UiError | null;
+  readonly userInfoStatus: ZaloUserInfoStatus;
+  readonly phoneStatus: ZaloPhoneStatus;
+  readonly phoneMessage: string | null;
+  readonly userInfoMessage: string | null;
   readonly bookingToastMessage: string | null;
   readonly onBack: () => void;
-  readonly onSelectArea: (areaId: string) => void;
   readonly onSelectService: (serviceId: string) => void;
   readonly onFullNameChange: (value: string) => void;
+  readonly onPhoneNumberChange: (value: string) => void;
+  readonly onDateOfBirthChange: (value: string) => void;
+  readonly onRequestUserInfo: () => void;
+  readonly onRequestPhoneNumber: () => void;
   readonly onBookingDateChange: (value: string) => void;
   readonly onBookingTimeChange: (value: string) => void;
   readonly onCancelActiveBooking: () => void;
@@ -757,6 +1065,7 @@ function BookingScreen({
   readonly onSubmit: () => void;
   readonly onRetry: () => void;
 }) {
+  void [dateOfBirth, cancellingBooking, phoneStatus, phoneMessage, onDateOfBirthChange, onRequestPhoneNumber, onCancelActiveBooking];
   const today = new Date();
   const minBookingTime = getMinBookingTime(bookingDate);
   const bookingTimeValid = isStrictBookingTimeValid(bookingDate, bookingTime);
@@ -805,7 +1114,7 @@ function BookingScreen({
   return (
     <section className="flow-screen">
       <header className="screen-header">
-        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
         <div className="screen-header-copy location-hero-copy">
           <h1>{location.name}</h1>
           <p className="location-hero-address">{location.address}</p>
@@ -813,39 +1122,19 @@ function BookingScreen({
       </header>
 
       <section className="section-block">
-        <SectionTitle title="Lĩnh vực" />
-        {loadingArea ? <LoadingState label="Đang tải lĩnh vực..." /> : null}
-        {areaError === null ? null : <section className="inline-error" role="alert"><p>{areaError.message}</p><button type="button" onClick={onRetry}>Thử lại</button></section>}
-        {!loadingArea && areaError === null && areas.length === 0 ? <p className="empty-inline">Chưa có lĩnh vực khả dụng.</p> : null}
-        <div className="service-list">
-          {areas.map((area) => (
-            <button
-              key={area.id}
-              type="button"
-              className={`area-card ${selectedAreaId === area.id ? 'selected' : ''}`}
-              onClick={() => onSelectArea(area.id)}
-              aria-pressed={selectedAreaId === area.id}
-            >
-              <strong className="area-name">{area.name}</strong>
-              <span className="area-action">{selectedAreaId === area.id ? 'Đã chọn' : 'Chọn'}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="section-block">
         <SectionTitle title="Dịch vụ" />
         {loadingService ? <LoadingState label="Đang tải dịch vụ..." /> : null}
         {serviceError === null ? null : <section className="inline-error" role="alert"><p>{serviceError.message}</p><button type="button" onClick={onRetry}>Thử lại</button></section>}
-        {!loadingService && serviceError === null && !hasText(selectedAreaId) ? <p className="empty-inline">Chọn lĩnh vực để tải dịch vụ.</p> : null}
-        {!loadingService && serviceError === null && hasText(selectedAreaId) && services.length === 0 ? <p className="empty-inline">Chưa có dịch vụ khả dụng.</p> : null}
+        {!loadingService && serviceError === null && services.length === 0 ? <p className="empty-inline">Chưa có dịch vụ khả dụng.</p> : null}
         <div className="service-list">
           {services.map((service) => (
             <button key={service.id} type="button" className={`service-card ${selectedServiceId === service.id ? 'selected' : ''}`} onClick={() => onSelectService(selectedServiceId === service.id ? '' : service.id)} aria-pressed={selectedServiceId === service.id}>
-              <span className="service-code">{service.code}</span>
+              <span className="service-icon" aria-hidden="true">
+                <img src="/icons/service.svg" alt="" aria-hidden="true" />
+              </span>
               <span className="service-copy">
                 <strong>{service.name}</strong>
-                <span>{service.description ?? 'Dịch vụ mô phỏng'}</span>
+                {service.description === null ? null : <span>{service.description}</span>}
               </span>
               <span className="service-state">{selectedServiceId === service.id ? 'Bỏ chọn' : 'Chọn'}</span>
             </button>
@@ -855,57 +1144,71 @@ function BookingScreen({
 
       <section className="section-block">
         <SectionTitle title="Thông tin người đăng ký" />
-        <label htmlFor="full-name">Họ và tên</label>
-        <input id="full-name" value={fullName} onChange={(event) => onFullNameChange(event.target.value)} placeholder="Nhập họ và tên" />
-        <label>Ngày đặt số</label>
-        <div className="date-strip" role="group" aria-label="Chọn ngày đặt số">
-          {dateChoices.map((date) => {
-            const value = toLocalDateValue(date);
-            const label = new Intl.DateTimeFormat('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit' }).format(date);
-            return (
-              <button
-                key={value}
-                type="button"
-                className={`date-chip ${bookingDate === value ? 'selected' : ''}`}
-                data-date={value}
-                onClick={() => onBookingDateChange(value)}
-                aria-pressed={bookingDate === value}
-              >
-                {label}
-              </button>
-            );
-          })}
+        <div className="prefill-field-row">
+          <label htmlFor="full-name">Họ và tên</label>
+          <button type="button" className="secondary-button prefill-action-button" onClick={onRequestUserInfo} disabled={userInfoStatus === 'loading'}>
+            {userInfoStatus === 'loading' ? 'Đang lấy...' : 'Lấy thông tin từ Zalo'}
+          </button>
         </div>
+        <input id="full-name" value={fullName} onChange={(event) => onFullNameChange(event.target.value)} placeholder="Nhập họ và tên" />
+        {userInfoStatus === 'loading' ? <p className="field-hint">Đang lấy tên từ Zalo...</p> : null}
+        {userInfoMessage === null ? null : <p className="field-hint" role="status">{userInfoMessage}</p>}
+        <label htmlFor="phone-number">Số điện thoại</label>
+        <input id="phone-number" type="tel" inputMode="tel" value={phoneNumber} onChange={(event) => onPhoneNumberChange(event.target.value)} placeholder="Nhập số điện thoại" autoComplete="tel" />
+        <p className="field-hint">Chức năng hẹn giờ sẽ được triển khai trong thời gian tới.</p>
         {bookingToastMessage === null ? null : <BookingToast message={bookingToastMessage} onClose={onDismissBookingToast} />}
-        <label htmlFor="booking-time">Giờ đặt số</label>
-        {timePickerMode === 'select' ? (
-          <div className="time-picker-card">
-            <div className="time-picker-selects" role="group" aria-label="Chọn giờ đặt số">
-              <label className="time-picker-field" htmlFor="booking-hour">
-                <span>Giờ</span>
-                <select id="booking-hour" value={selectedHour} onChange={(event) => handleSelectHour(event.target.value)}>
-                  {hourOptions.map((hour) => (
-                    <option key={hour} value={hour} disabled={getAllowedMinutesForHour(hour).length === 0}>{hour}</option>
-                  ))}
-                </select>
-              </label>
-              <span className="time-picker-separator" aria-hidden="true">:</span>
-              <label className="time-picker-field" htmlFor="booking-minute">
-                <span>Phút</span>
-                <select id="booking-minute" value={selectedMinute} onChange={(event) => handleSelectMinute(event.target.value)}>
-                  {minuteOptions.map((minute) => (
-                    <option key={minute} value={minute} disabled={!getAllowedMinutesForHour(selectedHour).includes(minute)}>{minute}</option>
-                  ))}
-                </select>
-              </label>
+        {BOOKING_SCHEDULE_ENABLED ? (
+          <>
+            <label>Ngày đặt số</label>
+            <div className="date-strip" role="group" aria-label="Chọn ngày đặt số">
+              {dateChoices.map((date) => {
+                const value = toLocalDateValue(date);
+                const label = new Intl.DateTimeFormat('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit' }).format(date);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`date-chip ${bookingDate === value ? 'selected' : ''}`}
+                    data-date={value}
+                    onClick={() => onBookingDateChange(value)}
+                    aria-pressed={bookingDate === value}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
-          </div>
-        ) : (
-          <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} max="20:55" step={300} onChange={(event) => onBookingTimeChange(event.target.value)} onKeyDown={handleNativeTimeKeyDown} />
-        )}
-        <button type="button" className="time-picker-toggle" onClick={() => setTimePickerMode((current) => (current === 'select' ? 'native' : 'select'))}>
-          {timePickerMode === 'select' ? 'Đổi kiểu chọn giờ' : 'Đổi kiểu chọn giờ (về chọn nhanh)'}
-        </button>
+            <label htmlFor="booking-time">Giờ đặt số</label>
+            {timePickerMode === 'select' ? (
+              <div className="time-picker-card">
+                <div className="time-picker-selects" role="group" aria-label="Chọn giờ đặt số">
+                  <label className="time-picker-field" htmlFor="booking-hour">
+                    <span>Giờ</span>
+                    <select id="booking-hour" value={selectedHour} onChange={(event) => handleSelectHour(event.target.value)}>
+                      {hourOptions.map((hour) => (
+                        <option key={hour} value={hour} disabled={getAllowedMinutesForHour(hour).length === 0}>{hour}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="time-picker-separator" aria-hidden="true">:</span>
+                  <label className="time-picker-field" htmlFor="booking-minute">
+                    <span>Phút</span>
+                    <select id="booking-minute" value={selectedMinute} onChange={(event) => handleSelectMinute(event.target.value)}>
+                      {minuteOptions.map((minute) => (
+                        <option key={minute} value={minute} disabled={!getAllowedMinutesForHour(selectedHour).includes(minute)}>{minute}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <input id="booking-time" type="time" value={bookingTime} min={minBookingTime} max="20:55" step={300} onChange={(event) => onBookingTimeChange(event.target.value)} onKeyDown={handleNativeTimeKeyDown} />
+            )}
+            <button type="button" className="time-picker-toggle" onClick={() => setTimePickerMode((current) => (current === 'select' ? 'native' : 'select'))}>
+              {timePickerMode === 'select' ? 'Đổi kiểu chọn giờ' : 'Đổi kiểu chọn giờ (về chọn nhanh)'}
+            </button>
+          </>
+        ) : null}
       </section>
 
       {activeBooking === null ? null : (
@@ -914,16 +1217,13 @@ function BookingScreen({
           <dl className="compact-ticket-grid">
             <div><dt>Số phiếu</dt><dd>#{activeBooking.ticketNumber}</dd></div>
             <div><dt>Dịch vụ</dt><dd>{activeBooking.serviceName}</dd></div>
-            <div><dt>Ngày giờ</dt><dd>{formatBookingSlot(activeBooking.bookingDate, activeBooking.bookingTime)}</dd></div>
             <div><dt>Trạng thái</dt><dd>{activeBooking.status}</dd></div>
           </dl>
-          <button type="button" className="danger-button" onClick={onCancelActiveBooking} disabled={cancellingBooking || !activeBooking.canCancel}>
-            {cancellingBooking ? 'Đang hủy...' : 'Hủy số hiện tại'}
-          </button>
+          <p className="field-hint">Chức năng hủy số đang được cập nhật.</p>
         </section>
       )}
 
-      <button type="button" className="primary-button" onClick={onSubmit} disabled={submitting || activeBooking !== null || !hasText(fullName) || !hasText(bookingDate) || !bookingTimeValid || !hasText(selectedAreaId) || !hasText(selectedServiceId)}>
+      <button type="button" className="primary-button" onClick={onSubmit} disabled={submitting || activeBooking !== null || !hasText(fullName) || !hasText(selectedServiceId) || (BOOKING_SCHEDULE_ENABLED && (!hasText(bookingDate) || !bookingTimeValid))}>
         {submitting ? 'Đang đặt số...' : 'Xác nhận đặt số'}
       </button>
     </section>
@@ -933,18 +1233,31 @@ function BookingScreen({
 export function BookingDetailScreen({
   booking,
   cancelling,
+  refreshingStatus,
+  statusMessage,
   onCancel,
+  onRefreshStatus,
+  onDismissStatusMessage,
   onHome,
 }: {
   readonly booking: QmsTicketDto;
   readonly cancelling: boolean;
+  readonly refreshingStatus: boolean;
+  readonly statusMessage: string | null;
   readonly onCancel: () => void;
+  readonly onRefreshStatus: () => void;
+  readonly onDismissStatusMessage: () => void;
   readonly onHome: () => void;
 }) {
+  void [refreshingStatus, onRefreshStatus];
   const [qrUrl, setQrUrl] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+    if (!hasText(booking.qrPayload)) {
+      setQrUrl(null);
+      return undefined;
+    }
     void QRCode.toDataURL(booking.qrPayload, { width: 192, margin: 1 }).then((url) => {
       if (active) {
         setQrUrl(url);
@@ -958,7 +1271,7 @@ export function BookingDetailScreen({
   return (
     <section className="flow-screen">
       <header className="screen-header">
-        <button type="button" className="back-button" onClick={onHome} aria-label="Quay lại">←</button>
+        <button type="button" className="back-button" onClick={onHome} aria-label="Quay lại"><BackIcon /></button>
         <div>
           <p className="screen-title">Số đã đặt</p>
           <h1>Phiếu đăng ký</h1>
@@ -966,20 +1279,27 @@ export function BookingDetailScreen({
         </div>
       </header>
       <section className="status-pill confirmed">Đã xác nhận</section>
-      <section className="qr-card">
-        {qrUrl !== null ? <img src={qrUrl} alt="Mã QR của phiếu" /> : <span>Đang tạo QR...</span>}
-      </section>
+      {statusMessage === null ? null : <BookingToast message={statusMessage} onClose={onDismissStatusMessage} />}
+      {hasText(booking.qrPayload) ? (
+        <section className="qr-card">
+          {qrUrl !== null ? <img src={qrUrl} alt="Mã QR của phiếu" /> : <span>Đang tạo QR...</span>}
+        </section>
+      ) : null}
       <section className="ticket-detail-card">
-        <h2>#{booking.ticketNumber}</h2>
+        <h2>{hasText(booking.ticketNumber) ? `#${booking.ticketNumber}` : booking.ticketId}</h2>
         <dl>
           <div><dt>Mã phiếu</dt><dd>{booking.ticketId}</dd></div>
-          <div><dt>Đơn vị</dt><dd>{booking.locationName}</dd></div>
-          <div><dt>Lĩnh vực</dt><dd>{booking.areaName}</dd></div>
-          <div><dt>Dịch vụ</dt><dd>{booking.serviceName}</dd></div>
-          <div><dt>Ngày đăng ký</dt><dd>{formatBookingSlot(booking.bookingDate, booking.bookingTime)}</dd></div>
-          <div><dt>Thời gian tạo</dt><dd>{formatDateTime(booking.createdAt)}</dd></div>
-          <div><dt>Trạng thái</dt><dd>{booking.status}</dd></div>
+          {hasText(booking.locationName) ? <div><dt>Đơn vị</dt><dd>{booking.locationName}</dd></div> : null}
+          {hasText(booking.serviceName) ? <div><dt>Dịch vụ</dt><dd>{booking.serviceName}</dd></div> : null}
+          {hasText(booking.fullName) ? <div><dt>Họ và tên</dt><dd>{booking.fullName}</dd></div> : null}
+          {hasText(booking.submittedPhoneNumber) ? <div><dt>Số điện thoại</dt><dd>{booking.submittedPhoneNumber}</dd></div> : null}
+          {hasText(booking.bookingDate) || hasText(booking.bookingTime) ? <div><dt>Ngày đăng ký</dt><dd>{formatBookingSlot(booking.bookingDate, booking.bookingTime)}</dd></div> : null}
+          {hasText(booking.createdAt) ? <div><dt>Thời gian tạo</dt><dd>{formatDateTime(booking.createdAt)}</dd></div> : null}
+          {hasText(booking.updatedAt) ? <div><dt>Cập nhật</dt><dd>{formatDateTime(booking.updatedAt)}</dd></div> : null}
+          <div><dt>Trạng thái</dt><dd>{getTicketStatusLabel(booking.status)}</dd></div>
+          {hasText(booking.counterName) ? <div><dt>Quầy</dt><dd>{booking.counterName}</dd></div> : null}
         </dl>
+        
         {booking.canCancel ? (
           <button type="button" className="danger-button" disabled={cancelling} onClick={onCancel}>
             {cancelling ? 'Đang hủy...' : 'Hủy lượt'}
@@ -1009,7 +1329,7 @@ function HistoryScreen({
   return (
     <section className="flow-screen">
       <header className="screen-header">
-        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
         <div>
           <p className="screen-title">Số đã đặt</p>
           <h1>Lịch sử đặt số</h1>
@@ -1020,25 +1340,26 @@ function HistoryScreen({
       {loading ? <LoadingState label="Đang tải dữ liệu..." /> : null}
       {currentBooking === null ? (
         <section className="empty-card">
-          <h2>Chưa có phiếu đang hoạt động</h2>
-          <p>Hãy tạo một lượt đặt mới để hiển thị phiếu hiện tại.</p>
+          <h2>Chưa có số đã đặt trong phiên này.</h2>
+          <p>Backend chưa cung cấp API lịch sử/current booking. Ứng dụng chỉ hiển thị phiếu vừa tạo trong phiên này.</p>
         </section>
       ) : (
         <article className="history-ticket-card current">
           <strong>#{currentBooking.ticketNumber}</strong>
           <dl>
             <div><dt>Đơn vị</dt><dd>{currentBooking.locationName}</dd></div>
-            <div><dt>Lĩnh vực</dt><dd>{currentBooking.areaName}</dd></div>
             <div><dt>Dịch vụ</dt><dd>{currentBooking.serviceName}</dd></div>
-            <div><dt>Ngày đặt</dt><dd>{formatBookingSlot(currentBooking.bookingDate, currentBooking.bookingTime)}</dd></div>
-            <div><dt>Trạng thái</dt><dd>{currentBooking.status}</dd></div>
+            {hasText(currentBooking.fullName) ? <div><dt>Người đăng ký</dt><dd>{currentBooking.fullName}</dd></div> : null}
+            {hasText(currentBooking.counterName) ? <div><dt>Quầy</dt><dd>{currentBooking.counterName}</dd></div> : null}
+            {hasText(currentBooking.createdAt) ? <div><dt>Thời gian tạo</dt><dd>{formatDateTime(currentBooking.createdAt)}</dd></div> : null}
+            <div><dt>Trạng thái</dt><dd>{getTicketStatusLabel(currentBooking.status)}</dd></div>
           </dl>
-          <button type="button" className="secondary-button" onClick={onViewCurrent}>Xem chi tiết / QR</button>
+          <button type="button" className="secondary-button" onClick={onViewCurrent}>Xem chi tiết</button>
         </article>
       )}
       <section className="section-block">
         <SectionTitle title="Lịch sử đặt số" subtitle="Các phiếu trước" />
-        {history.length === 0 ? <article className="empty-card"><p>Chưa có lịch sử đặt số.</p></article> : history.map((ticket) => (
+        {history.length === 0 ? <article className="empty-card"><p>Chức năng đang được cập nhật.</p></article> : history.map((ticket) => (
           <article key={ticket.ticketId} className="history-ticket-card">
             <strong>#{ticket.ticketNumber}</strong>
             <dl>
@@ -1055,12 +1376,39 @@ function HistoryScreen({
   );
 }
 
-function QueueScreen({ locations, location, queueStatus, currentTicketId, loading, syncMessage, onBack, onSelectLocation }: { readonly locations: readonly LocationModel[]; readonly location: LocationModel | null; readonly queueStatus: QmsQueueStatusDto | null; readonly currentTicketId: string | null; readonly loading: boolean; readonly syncMessage: string | null; readonly onBack: () => void; readonly onSelectLocation: (location: LocationModel) => void; }) {
-  const [expandedCounters, setExpandedCounters] = useState<ReadonlySet<string>>(() => new Set());
+function QueueScreen({ locations, location, queueStatus, serviceCounters, currentBooking, loading, syncMessage, onBack, onSelectLocation, onRefresh }: { readonly locations: readonly LocationModel[]; readonly location: LocationModel | null; readonly queueStatus: QmsQueueStatusDto | null; readonly serviceCounters: readonly QmsServiceCounterDto[]; readonly currentBooking: QmsTicketDto | null; readonly loading: boolean; readonly syncMessage: string | null; readonly onBack: () => void; readonly onSelectLocation: (location: LocationModel) => void; readonly onRefresh: () => void; }) {
+  void [queueStatus, onRefresh];
   const [showLocationList, setShowLocationList] = useState(location === null);
-  const isMine = (ticketId: string): boolean => ticketId === currentTicketId;
   const canChangeLocation = location !== null && !showLocationList;
+  const sessionTicket = currentBooking !== null && location !== null && currentBooking.locationId === location.backendId ? currentBooking : null;
+  const ticketNumbers =
+    sessionTicket === null
+      ? []
+      : getCounterTicketNumbers(sessionTicket);
 
+  const waitingBeforeCount =
+    sessionTicket === null
+      ? 0
+      : getWaitingBeforeCount(sessionTicket);
+
+  const visibleCounters =
+    sessionTicket === null
+      ? []
+      : serviceCounters.filter((counter) => {
+          if (
+            hasText(sessionTicket.counterObjectId) &&
+            counter.counterObjectId ===
+              sessionTicket.counterObjectId
+          ) {
+            return true;
+          }
+
+          return (
+            hasText(sessionTicket.counterId) &&
+            counter.counterId ===
+              sessionTicket.counterId
+          );
+        });
   useEffect(() => {
     setShowLocationList(location === null);
   }, [location]);
@@ -1073,7 +1421,7 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
   return (
     <section className="flow-screen">
       <header className="screen-header">
-        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
         <div role={canChangeLocation ? 'button' : undefined} tabIndex={canChangeLocation ? 0 : undefined} className={`screen-header-copy screen-header-action-copy ${canChangeLocation ? 'interactive' : ''}`} onClick={canChangeLocation ? () => setShowLocationList(true) : undefined} onKeyDown={canChangeLocation ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setShowLocationList(true); } } : undefined} aria-label={canChangeLocation ? 'Chọn lại đơn vị' : undefined}>
           <p className="screen-title">Tình hình số thứ tự</p>
           <h1>{location?.name ?? 'Chọn đơn vị'}</h1>
@@ -1092,37 +1440,180 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
                   <strong>{item.name}</strong>
                   <span>{item.address}</span>
                 </span>
-                <span className="location-arrow" aria-hidden="true">→</span>
+                <span className="location-arrow" aria-hidden="true">›</span>
               </button>
             ))}
           </div>
         </section>
       ) : null}
       {loading ? <LoadingState label="Đang tải tình hình..." /> : null}
-      {!loading && location !== null && queueStatus?.counters.length === 0 ? <article className="empty-card"><p>Đơn vị chưa có quầy đang hoạt động.</p></article> : null}
-      {queueStatus !== null && queueStatus.counters.length > 0 ? (
+      {!loading && location !== null && sessionTicket !== null ? (
         <section className="section-block">
-          <SectionTitle title="Danh sách quầy" subtitle="Quầy phục vụ" />
+          <SectionTitle title="Phiếu của bạn" />
+
+          <article className="counter-card">
+            <div
+  className={`queue-user-ticket-panel status-${sessionTicket.status.toLowerCase()}`}
+>
+              <span>Phiếu của bạn</span>
+
+              <strong>
+                {hasText(sessionTicket.ticketNumber)
+                  ? `Số ${sessionTicket.ticketNumber}`
+                  : sessionTicket.ticketId}
+              </strong>
+
+              <em>
+                {getTicketStatusLabel(
+                  sessionTicket.status,
+                )}
+              </em>
+
+              {hasText(sessionTicket.counterName) ? (
+                <small>
+                  {sessionTicket.counterName}
+                </small>
+              ) : null}
+
+              {sessionTicket.status === 'WAITING' ? (
+                <small>
+                  {waitingBeforeCount === 0
+                    ? 'Không còn số nào trước bạn'
+                    : `Còn ${waitingBeforeCount} số trước bạn`}
+                </small>
+              ) : null}
+
+              {sessionTicket.status === 'CALLING' ? (
+                <small>
+                  {hasText(sessionTicket.counterName)
+                    ? `Mời bạn đến ${sessionTicket.counterName}`
+                    : 'Đã đến lượt của bạn'}
+                </small>
+              ) : null}
+            </div>
+          </article>
+        </section>
+      ) : null}
+
+      {!loading && location !== null ? (
+        <section className="section-block">
+          <SectionTitle title="Danh sách số thứ tự" />
+
+          {sessionTicket === null ? (
+            <article className="empty-card">
+              <p>
+                Hãy đặt số để xem tình hình tại quầy
+                của bạn.
+              </p>
+            </article>
+          ) : null}
+
+          {sessionTicket !== null &&
+          ticketNumbers.length === 0 ? (
+            <article className="empty-card">
+              <p>
+                Chưa có dữ liệu số thứ tự tại quầy
+                của bạn.
+              </p>
+            </article>
+          ) : null}
+
+          {sessionTicket !== null &&
+          ticketNumbers.length > 0 &&
+          visibleCounters.length === 0 ? (
+            <article className="counter-card">
+              <div className="counter-card-header">
+                <div>
+                  <strong>
+                    {hasText(sessionTicket.counterName)
+                      ? sessionTicket.counterName
+                      : 'Quầy chưa xác định'}
+                  </strong>
+
+                  {hasText(sessionTicket.serviceName) ? (
+                    <span>
+                      {sessionTicket.serviceName}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                className="queue-ticket-number-list"
+                aria-label="Các số thứ tự tại quầy"
+              >
+                {ticketNumbers.map((ticket) => (
+                  <span
+                    key={ticket.ticketId}
+                    className={
+                      ticket.isCurrentUser
+                        ? 'queue-ticket-number is-current-user'
+                        : 'queue-ticket-number'
+                    }
+                  >
+                    <strong>
+                      {ticket.ticketNumber}
+                    </strong>
+
+                    {ticket.isCurrentUser ? (
+                      <small>
+                        Phiếu của bạn
+                      </small>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            </article>
+          ) : null}
+
           <div className="counter-list">
-            {queueStatus.counters.map((counter) => (
-              <article key={counter.counterId} className="counter-card">
-                <strong>{counter.counterName} - {counter.serviceName}</strong>
-                <span>Trạng thái: {counter.status === 'OPEN' ? 'Đang hoạt động' : 'Tạm dừng'}</span>
-                <span>Đang làm việc: {counter.currentTicket === null ? 'Chưa có' : <b className={isMine(counter.currentTicket.ticketId) ? 'my-ticket' : ''}>#{counter.currentTicket.ticketNumber}{isMine(counter.currentTicket.ticketId) ? ' · Phiếu của bạn' : ''}</b>}</span>
-                <span>Tiếp theo: {counter.nextTicket === null ? 'Chưa có' : <b className={isMine(counter.nextTicket.ticketId) ? 'my-ticket' : ''}>#{counter.nextTicket.ticketNumber}{isMine(counter.nextTicket.ticketId) ? ' · Phiếu của bạn' : ''}</b>}</span>
-                <span>Số đang chờ: {counter.waitingCount}</span>
-                <button type="button" className="queue-toggle" aria-expanded={expandedCounters.has(counter.counterId)} onClick={() => setExpandedCounters((current) => {
-                  const next = new Set(current);
-                  if (next.has(counter.counterId)) next.delete(counter.counterId); else next.add(counter.counterId);
-                  return next;
-                })}>Danh sách chờ</button>
-                {expandedCounters.has(counter.counterId) ? (
-                  <div className="counter-waiting-list">
-                    {counter.waitingTickets.length === 0 ? <span>Chưa có số chờ.</span> : counter.waitingTickets.map((ticket) => (
-                      <span key={ticket.ticketId} className={isMine(ticket.ticketId) ? 'my-ticket' : ''}>#{ticket.ticketNumber}{isMine(ticket.ticketId) ? ' · Phiếu của bạn' : ''}</span>
-                    ))}
+            {visibleCounters.map((counter) => (
+              <article
+                key={
+                  counter.counterObjectId ??
+                  counter.serviceCounterId
+                }
+                className="counter-card"
+              >
+                <div className="counter-card-header">
+                  <div>
+                    <strong>
+                      {counter.counterName}
+                    </strong>
+
+                    {hasText(counter.serviceName) ? (
+                      <span>
+                        {counter.serviceName}
+                      </span>
+                    ) : null}
                   </div>
-                ) : null}
+                </div>
+
+                <div
+                  className="queue-ticket-number-list"
+                  aria-label={`Các số thứ tự tại ${counter.counterName}`}
+                >
+                  {ticketNumbers.map((ticket) => (
+                    <span
+                      key={ticket.ticketId}
+                      className={
+                        ticket.isCurrentUser
+                          ? 'queue-ticket-number is-current-user'
+                          : 'queue-ticket-number'
+                      }
+                    >
+                      <strong>
+                        {ticket.ticketNumber}
+                      </strong>
+
+                      {ticket.isCurrentUser ? (
+                        <small>
+                          Phiếu của bạn
+                        </small>
+                      ) : null}
+                    </span>
+                  ))}
+                </div>
               </article>
             ))}
           </div>
@@ -1132,10 +1623,88 @@ function QueueScreen({ locations, location, queueStatus, currentTicketId, loadin
   );
 }
 
+function CurrentBookingEmptyScreen({ onBack }: { readonly onBack: () => void }) {
+  return (
+    <section className="flow-screen">
+      <header className="screen-header">
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
+        <div>
+          <p className="screen-title">Số đã đặt</p>
+          <h1>Chưa có số đã đặt trong phiên này.</h1>
+          <p>Bạn hãy quay lại trang Đặt số trực tuyến để chọn dịch vụ.</p>
+        </div>
+      </header>
+      <article className="empty-card">
+        <p>Sau khi đặt số thành công, phiếu sẽ xuất hiện tại đây.</p>
+      </article>
+    </section>
+  );
+}
+
+function ProcedureQrImage({ procedure }: { readonly procedure: QmsProcedureDto }) {
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const safeUrl = isSafeExternalUrl(procedure.qrContent) ? procedure.qrContent : null;
+
+  useEffect(() => {
+    if (!hasText(procedure.qrContent)) {
+      setQrUrl(null);
+      return;
+    }
+    let active = true;
+    void QRCode.toDataURL(procedure.qrContent, { width: 168, margin: 1 }).then((url) => {
+      if (active) {
+        setQrUrl(url);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [procedure.qrContent]);
+
+  if (!hasText(procedure.qrContent)) {
+    return <p className="procedure-qr-empty">Chưa có mã QR.</p>;
+  }
+
+  const openProcedureLink = async (): Promise<void> => {
+    if (safeUrl === null) {
+      return;
+    }
+    const opened = await openExternalUrl(safeUrl);
+    if (!opened) {
+      setOpenError('Không mở được liên kết. Vui lòng thử lại.');
+    }
+  };
+
+  const qrContent = qrUrl === null
+    ? <span>Đang tạo mã QR...</span>
+    : <img src={qrUrl} alt={`Mã QR thủ tục ${procedure.procedureName}`} />;
+
+  return (
+    <div className="procedure-qr-block">
+      {safeUrl === null ? (
+        qrContent
+      ) : (
+        <button type="button" className="procedure-qr-button" onClick={openProcedureLink} aria-label={`Mở thủ tục ${procedure.procedureName}`}>
+          {qrContent}
+        </button>
+      )}
+      <p>{procedure.qrContent}</p>
+      {safeUrl === null ? null : (
+        <button type="button" className="secondary-button procedure-open-link-button" onClick={openProcedureLink}>
+          Mở liên kết thủ tục
+        </button>
+      )}
+      {openError === null ? null : <BookingToast message={openError} onClose={() => setOpenError(null)} />}
+    </div>
+  );
+}
+
 function DocumentsScreen({
   locations,
   location,
   documents,
+  procedures,
   loading,
   onBack,
   onSelectLocation,
@@ -1145,6 +1714,7 @@ function DocumentsScreen({
   readonly locations: readonly LocationModel[];
   readonly location: LocationModel | null;
   readonly documents: readonly LocationDocumentModel[];
+  readonly procedures: readonly QmsProcedureDto[];
   readonly loading: boolean;
   readonly onBack: () => void;
   readonly onSelectLocation: (location: LocationModel) => void;
@@ -1152,10 +1722,11 @@ function DocumentsScreen({
   readonly onOpenDocument: (document: LocationDocumentModel) => void;
 }) {
   const canChangeLocation = location !== null;
+  const [activeTab, setActiveTab] = useState<DocumentsTab>('documents');
   return (
     <section className="flow-screen">
       <header className="screen-header">
-        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại">←</button>
+        <button type="button" className="back-button" onClick={onBack} aria-label="Quay lại"><BackIcon /></button>
         <div role={canChangeLocation ? 'button' : undefined} tabIndex={canChangeLocation ? 0 : undefined} className={`screen-header-copy screen-header-action-copy ${canChangeLocation ? 'interactive' : ''}`} onClick={canChangeLocation ? onShowLocationList : undefined} onKeyDown={canChangeLocation ? (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onShowLocationList(); } } : undefined} aria-label={canChangeLocation ? 'Chọn lại đơn vị' : undefined}>
           <p className="screen-title">Tài liệu đơn vị</p>
           <h1>{location?.name ?? 'Chọn đơn vị'}</h1>
@@ -1167,13 +1738,25 @@ function DocumentsScreen({
         <LocationPicker locations={locations} onSelect={onSelectLocation} />
       ) : null}
       {loading ? <LoadingState label="Đang tải tài liệu..." /> : null}
-      {location !== null && !loading && documents.length === 0 ? (
+      {location !== null ? (
+        <div className="documents-tab-list" role="tablist" aria-label="Nhóm thông tin đơn vị">
+          <button type="button" role="tab" aria-selected={activeTab === 'documents'} className={activeTab === 'documents' ? 'selected' : ''} onClick={() => setActiveTab('documents')}>Tài liệu</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'procedures'} className={activeTab === 'procedures' ? 'selected' : ''} onClick={() => setActiveTab('procedures')}>Thủ tục</button>
+        </div>
+      ) : null}
+      {location !== null && !loading && activeTab === 'documents' && documents.length === 0 ? (
         <article className="empty-card">
           <h2>Chưa có tài liệu</h2>
           <p>Đơn vị này chưa có tài liệu hướng dẫn để hiển thị.</p>
         </article>
       ) : null}
-      {location !== null && documents.length > 0 ? (
+      {location !== null && !loading && activeTab === 'procedures' && procedures.length === 0 ? (
+        <article className="empty-card">
+          <h2>Chưa có thủ tục</h2>
+          <p>Đơn vị này chưa có thủ tục để hiển thị.</p>
+        </article>
+      ) : null}
+      {location !== null && activeTab === 'documents' && documents.length > 0 ? (
         <section className="section-block">
           <SectionTitle title="Tài liệu đang có" subtitle="Hồ sơ và biểu mẫu" />
           <div className="document-list">
@@ -1182,12 +1765,15 @@ function DocumentsScreen({
                 <div className="document-card-copy">
                   <strong>{document.title}</strong>
                   {document.description === null ? null : <p>{document.description}</p>}
-                  <span>Cập nhật: {formatDateTime(document.updatedAt)}</span>
+                  {hasText(document.updatedAt) ? <span>Cập nhật: {formatDateTime(document.updatedAt)}</span> : null}
                   {document.documentType === 'TEXT' && document.content !== null ? (
                     <div className="document-text">{document.content}</div>
                   ) : null}
+                  {hasText(document.mediaContent) && document.url === null ? <p className="field-hint">Nội dung media chưa thể tải qua máy chủ trung gian.</p> : null}
+                  {document.url !== null && isImageMediaUrl(document.url) ? <img className="document-media" src={document.url} alt={document.title} loading="lazy" /> : null}
+                  {document.url !== null && isVideoMediaUrl(document.url) ? <video className="document-media" src={document.url} controls preload="metadata" /> : null}
                 </div>
-                {document.documentType === 'TEXT' ? null : (
+                {document.documentType === 'TEXT' || document.url === null || isImageMediaUrl(document.url) || isVideoMediaUrl(document.url) ? null : (
                   <button type="button" className="secondary-button document-open-button" onClick={() => onOpenDocument(document)}>
                     Mở tài liệu
                   </button>
@@ -1197,12 +1783,36 @@ function DocumentsScreen({
           </div>
         </section>
       ) : null}
+      {location !== null && activeTab === 'procedures' && procedures.length > 0 ? (
+        <section className="section-block">
+          <SectionTitle title="Thủ tục đang có" subtitle="Hướng dẫn thực hiện" />
+          <div className="procedure-list">
+            {procedures.map((procedure) => (
+              <article key={procedure.procedureId} className="procedure-card">
+                <div className="procedure-card-header">
+                  <img src="/icons/procedure.svg" alt="" aria-hidden="true" />
+                  <div>
+                    <strong>{procedure.procedureName}</strong>
+                    <span>{procedure.status === 'ACTIVE' ? 'Đang áp dụng' : 'Tạm ngưng'}</span>
+                  </div>
+                </div>
+                {procedure.description === null ? null : <p>{procedure.description}</p>}
+                {hasText(procedure.updatedAt) ? <span className="procedure-updated-at">Cập nhật: {formatDateTime(procedure.updatedAt)}</span> : null}
+                <ProcedureQrImage procedure={procedure} />
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </section>
   );
 }
 
-export function App({ apiClient, initializeRuntime }: AppProps = {}) {
-  const api = useMemo(() => apiClient ?? createQmsApiClient(), [apiClient]);
+void [useAutoRefresh, BookingSuggestionModal, BookingScreen, HistoryScreen, QueueScreen];
+
+export function App({ dataSources, initializeRuntime }: AppProps = {}) {
+  const resolvedDataSources = useMemo(() => dataSources ?? createAppDataSources(), [dataSources]);
+  const { masterData, queue } = resolvedDataSources;
   const [runtimeState, setRuntimeState] = useState<ZaloRuntimeState>({ phase: 'initializing' });
   const [screen, setScreen] = useState<Screen>('home');
   const [loading, setLoading] = useState<LoadingTarget>('bootstrap');
@@ -1214,11 +1824,20 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [locationActiveBooking, setLocationActiveBooking] = useState<QmsTicketDto | null>(null);
   const [bookingHistory, setBookingHistory] = useState<readonly QmsTicketDto[]>([]);
   const [queueStatus, setQueueStatus] = useState<QmsQueueStatusDto | null>(null);
+  const [serviceCounters, setServiceCounters] = useState<readonly QmsServiceCounterDto[]>([]);
   const [locationDocuments, setLocationDocuments] = useState<readonly LocationDocumentModel[]>([]);
+  const [locationProcedures, setLocationProcedures] = useState<readonly QmsProcedureDto[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<LocationModel | null>(null);
-  const [selectedAreaId, setSelectedAreaId] = useState('');
+  const [, setSelectedAreaId] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [fullName, setFullName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [zaloUserInfoStatus, setZaloUserInfoStatus] = useState<ZaloUserInfoStatus>('idle');
+  const [zaloUserInfoMessage, setZaloUserInfoMessage] = useState<string | null>(null);
+  const [zaloPhoneStatus, setZaloPhoneStatus] = useState<ZaloPhoneStatus>('idle');
+  const [zaloPhoneMessage, setZaloPhoneMessage] = useState<string | null>(null);
+  const [zaloPhoneAttempted, setZaloPhoneAttempted] = useState(false);
   const [bookingDate, setBookingDate] = useState(() => getNextBookingSlot().bookingDate);
   const [bookingTime, setBookingTime] = useState(() => getNextBookingSlot().bookingTime);
   const [bookingToastMessage, setBookingToastMessage] = useState<string | null>(null);
@@ -1228,6 +1847,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   const [pendingNotifications, setPendingNotifications] = useState<readonly QmsNotificationDto[]>([]);
   const [toastQueue, setToastQueue] = useState<readonly AppToast[]>([]);
   const bookingInFlight = useRef(false);
+  const bookingStatusInFlight = useRef(false);
   const requestController = useRef<AbortController | null>(null);
   const historyController = useRef<AbortController | null>(null);
   const queueController = useRef<AbortController | null>(null);
@@ -1246,7 +1866,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setLoading('locations');
     setError(null);
     try {
-      const result = await api.getLocations(requestController.current?.signal);
+      const result = await masterData.getLocations(requestController.current?.signal);
       setLocations(result.map(mapLocation));
       return result;
     } catch (caught) {
@@ -1255,7 +1875,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     } finally {
       setLoading(null);
     }
-  }, [api]);
+  }, [masterData]);
 
   const loadActiveBookingForLocation = useCallback(async (locationId: string, signal?: AbortSignal) => {
     if (!hasText(locationId)) {
@@ -1263,7 +1883,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       return null;
     }
     try {
-      const activeBooking = await api.getCurrentBooking(locationId, signal);
+      const activeBooking = await queue.getCurrentBooking(locationId, signal);
       setLocationActiveBooking(activeBooking);
       if (activeBooking !== null) {
         setCurrentBooking(activeBooking);
@@ -1271,12 +1891,15 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       return activeBooking;
     } catch (caught) {
       setLocationActiveBooking(null);
+      if (caught instanceof QmsApiError && caught.serverCode === 'BACKEND_NOT_SUPPORTED') {
+        return null;
+      }
       throw caught;
     }
-  }, [api]);
+  }, [queue]);
 
   const loadAreas = useCallback(async (location: LocationModel) => {
-    setLoading('areas');
+    setLoading('services');
     setError(null);
     const nextSlot = getNextBookingSlot();
     setSelectedLocation(location);
@@ -1289,22 +1912,25 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setAreas([]);
     setServices([]);
     try {
-      const [loadedAreas] = await Promise.all([
-        api.getAreas(location.id, requestController.current?.signal),
+      const [loadedServices] = await Promise.all([
+        masterData.getServices(location.backendId, requestController.current?.signal),
         loadActiveBookingForLocation(location.id, requestController.current?.signal),
       ]);
-      setAreas(loadedAreas.map(mapArea));
-      return loadedAreas;
+      if (import.meta.env.DEV) {
+        console.debug('[QMS] services loaded', { locationId: location.id, organizationId: location.backendId, count: loadedServices.length });
+      }
+      setServices(loadedServices.map(mapService));
+      return [] as readonly QmsAreaDto[];
     } catch (caught) {
-      setError(mapApiError(caught, 'areas'));
+      setError(mapApiError(caught, 'services'));
       return [] as readonly QmsAreaDto[];
     } finally {
       setLoading(null);
     }
-  }, [api, loadActiveBookingForLocation]);
+  }, [loadActiveBookingForLocation, masterData]);
 
-  const loadServices = useCallback(async (areaId: string) => {
-    setSelectedAreaId(areaId);
+  const loadServices = useCallback(async () => {
+    setSelectedAreaId('');
     setSelectedServiceId('');
     setServices([]);
     if (selectedLocation === null) {
@@ -1313,18 +1939,131 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setLoading('services');
     setError(null);
     try {
-      const loadedServices = await api.getServices(
-        selectedLocation.id,
-        areaId,
-        requestController.current?.signal,
-      );
+      const loadedServices = await masterData.getServices(selectedLocation.backendId, requestController.current?.signal);
+      if (import.meta.env.DEV) {
+        console.debug('[QMS] services loaded', { locationId: selectedLocation.id, organizationId: selectedLocation.backendId, count: loadedServices.length });
+      }
       setServices(loadedServices.map(mapService));
     } catch (caught) {
       setError(mapApiError(caught, 'services'));
     } finally {
       setLoading(null);
     }
-  }, [api, selectedLocation]);
+  }, [masterData, selectedLocation]);
+
+  useEffect(() => {
+    if (screen !== 'booking' || selectedLocation === null) {
+      return;
+    }
+    let active = true;
+    setZaloUserInfoStatus('loading');
+    setZaloUserInfoMessage(null);
+    void getZaloUserPrefill()
+      .then((prefill) => {
+        if (!active) {
+          return;
+        }
+        setZaloUserInfoStatus('success');
+        if (hasText(prefill.displayName)) {
+          setFullName((current) => (hasText(current) ? current : prefill.displayName));
+        }
+        if (hasText(prefill.dateOfBirth)) {
+          setDateOfBirth((current) => (hasText(current) ? current : prefill.dateOfBirth));
+        }
+      })
+      .catch((caught) => {
+        if (!active) {
+          return;
+        }
+        const message = caught instanceof Error ? caught.message.toLowerCase() : '';
+        if (message.includes('permission') || message.includes('deny') || message.includes('denied') || message.includes('-1401')) {
+          setZaloUserInfoStatus('permission-denied');
+        } else if (message.includes('not found') || message.includes('unsupported')) {
+          setZaloUserInfoStatus('unsupported');
+        } else {
+          setZaloUserInfoStatus('error');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [screen, selectedLocation]);
+
+  const handleFullNameChange = useCallback((value: string) => {
+    setFullName(value);
+    setZaloUserInfoMessage(null);
+  }, []);
+
+  const handlePhoneNumberChange = useCallback((value: string) => {
+    setPhoneNumber(value.replace(/[^\d+\s().-]/g, ''));
+    setZaloPhoneMessage(null);
+  }, []);
+
+  const handleDateOfBirthChange = useCallback((value: string) => {
+    setDateOfBirth(value);
+    setZaloUserInfoMessage(null);
+  }, []);
+
+  const handleRequestUserInfo = useCallback(() => {
+    setZaloUserInfoStatus('loading');
+    setZaloUserInfoMessage(null);
+    void getZaloUserPrefill(true)
+      .then((prefill) => {
+        setZaloUserInfoStatus('success');
+        if (hasText(prefill.displayName)) {
+          setFullName((current) => (hasText(current) ? current : prefill.displayName));
+        }
+        if (hasText(prefill.dateOfBirth)) {
+          setDateOfBirth((current) => (hasText(current) ? current : prefill.dateOfBirth));
+        }
+        if (!hasText(prefill.displayName) && !hasText(prefill.dateOfBirth)) {
+          setZaloUserInfoMessage('Chưa nhận được thông tin từ Zalo. Vui lòng nhập thủ công.');
+        }
+      })
+      .catch((caught) => {
+        const message = caught instanceof Error ? caught.message.toLowerCase() : '';
+        if (message.includes('permission') || message.includes('deny') || message.includes('denied') || message.includes('-1401')) {
+          setZaloUserInfoStatus('permission-denied');
+        } else if (message.includes('not found') || message.includes('unsupported')) {
+          setZaloUserInfoStatus('unsupported');
+        } else {
+          setZaloUserInfoStatus('error');
+        }
+        setZaloUserInfoMessage('Chưa thể lấy thông tin từ Zalo. Vui lòng nhập thủ công.');
+      });
+  }, []);
+
+  const handleRequestPhoneNumber = useCallback(() => {
+    setZaloPhoneAttempted(true);
+    setZaloPhoneStatus('loading');
+    setZaloPhoneMessage(null);
+    void requestZaloPhoneNumber()
+      .then((prefill) => {
+        if (hasText(prefill.phoneNumber)) {
+          setPhoneNumber(prefill.phoneNumber);
+          setZaloPhoneStatus('success');
+          return;
+        }
+        if (prefill.requiresServerExchange) {
+          setZaloPhoneStatus('token-only');
+          setZaloPhoneMessage('Zalo chỉ trả token số điện thoại. Backend cần API exchange token; vui lòng nhập thủ công.');
+          return;
+        }
+        setZaloPhoneStatus('unsupported');
+        setZaloPhoneMessage('Chưa thể lấy số điện thoại tự động. Vui lòng nhập thủ công.');
+      })
+      .catch((caught) => {
+        const message = caught instanceof Error ? caught.message.toLowerCase() : '';
+        if (message.includes('permission') || message.includes('deny') || message.includes('denied')) {
+          setZaloPhoneStatus('permission-denied');
+        } else if (message.includes('not found') || message.includes('unsupported')) {
+          setZaloPhoneStatus('unsupported');
+        } else {
+          setZaloPhoneStatus('error');
+        }
+        setZaloPhoneMessage('Chưa thể lấy số điện thoại tự động. Vui lòng nhập thủ công.');
+      });
+  }, []);
 
   const loadQueue = useCallback(async (locationId: string, mode: RefreshMode = 'initial') => {
     if (!hasText(locationId)) {
@@ -1333,84 +2072,45 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     clearAbortController(queueController);
     const controller = new AbortController();
     queueController.current = controller;
-    const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
+    const matchedLocation = locations.find((item) => item.id === locationId || item.backendId === locationId) ?? null;
     setSelectedLocation(matchedLocation);
     if (mode === 'initial') {
       setLoading('queue');
       setError(null);
       setQueueSyncMessage(null);
     }
+    setServiceCounters([]);
+    setQueueStatus(null);
     try {
-      const result = await api.getQueueStatus(locationId, controller.signal);
-      if (queueController.current !== controller) {
-        return;
-      }
-      setQueueStatus(result);
-      setQueueSyncMessage(null);
+      const counters = await masterData.getServiceCounters(matchedLocation?.backendId ?? locationId, controller.signal);
+      setServiceCounters(counters);
     } catch (caught) {
-      if (controller.signal.aborted) {
-        return;
-      }
-      const nextError = mapApiError(caught, 'queue');
-      if (mode === 'background') {
-        setQueueSyncMessage('Không đồng bộ được tình hình. Ứng dụng sẽ tự thử lại.');
+      setServiceCounters([]);
+      if (mode === 'initial') {
+        setError(mapApiError(caught, 'queue'));
       } else {
-        setError(nextError);
+        setQueueSyncMessage('Không tải được dữ liệu quầy. Ứng dụng sẽ thử lại sau.');
       }
     } finally {
       if (queueController.current === controller) {
         queueController.current = null;
       }
-      if (mode === 'initial') {
-        setLoading((current) => (current === 'queue' ? null : current));
-      }
+      setLoading((current) => (current === 'queue' ? null : current));
     }
-  }, [api, locations]);
+  }, [locations, masterData]);
 
   const loadHistory = useCallback(async (locationId: string, mode: RefreshMode = 'initial') => {
     if (!hasText(locationId)) {
       return;
     }
-    clearAbortController(historyController);
-    const controller = new AbortController();
-    historyController.current = controller;
     const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
     setSelectedLocation(matchedLocation);
     if (mode === 'initial') {
-      setLoading('history');
       setError(null);
-      setHistorySyncMessage(null);
+      setHistorySyncMessage('Backend chưa cung cấp API lịch sử/current booking. Ứng dụng chỉ hiển thị phiếu vừa tạo trong phiên này.');
     }
-    try {
-      const [current, history] = await Promise.all([
-        api.getCurrentBooking(locationId, controller.signal),
-        api.listBookingHistory(locationId, controller.signal),
-      ]);
-      if (historyController.current !== controller) {
-        return;
-      }
-      setCurrentBooking(current);
-      setBookingHistory(history);
-      setHistorySyncMessage(null);
-    } catch (caught) {
-      if (controller.signal.aborted) {
-        return;
-      }
-      const nextError = mapApiError(caught, 'history');
-      if (mode === 'background') {
-        setHistorySyncMessage('Không đồng bộ được phiếu đặt. Ứng dụng sẽ tự thử lại.');
-      } else {
-        setError(nextError);
-      }
-    } finally {
-      if (historyController.current === controller) {
-        historyController.current = null;
-      }
-      if (mode === 'initial') {
-        setLoading((current) => (current === 'history' ? null : current));
-      }
-    }
-  }, [api, locations]);
+    setLoading((current) => (current === 'history' ? null : current));
+  }, [locations]);
 
   const loadDocuments = useCallback(async (locationId: string) => {
     if (!hasText(locationId)) {
@@ -1419,77 +2119,33 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     clearAbortController(documentsController);
     const controller = new AbortController();
     documentsController.current = controller;
-    const matchedLocation = locations.find((item) => item.id === locationId) ?? null;
+    const matchedLocation = locations.find((item) => item.id === locationId || item.backendId === locationId) ?? null;
     setSelectedLocation(matchedLocation);
-    setLoading('documents');
     setError(null);
+    setLocationDocuments([]);
+    setLocationProcedures([]);
+    setLoading('documents');
     try {
-      const result = await api.getLocationDocuments(locationId, controller.signal);
-      if (documentsController.current !== controller) {
-        return;
-      }
-      setLocationDocuments(result.map(mapLocationDocument));
+      const organizationId = matchedLocation?.backendId ?? locationId;
+      const [documents, procedures] = await Promise.all([
+        masterData.getLocationDocuments(organizationId, controller.signal),
+        masterData.getLocationProcedures(organizationId, controller.signal),
+      ]);
+      setLocationDocuments(documents.map(mapLocationDocument));
+      setLocationProcedures(procedures);
     } catch (caught) {
-      if (!controller.signal.aborted) {
-        setError(mapApiError(caught, 'documents'));
-      }
+      setError(mapApiError(caught, 'documents'));
     } finally {
       if (documentsController.current === controller) {
         documentsController.current = null;
       }
       setLoading((current) => (current === 'documents' ? null : current));
     }
-  }, [api, locations]);
+  }, [locations, masterData]);
 
   const loadNotifications = useCallback(async () => {
-    clearAbortController(notificationsController);
-    const controller = new AbortController();
-    notificationsController.current = controller;
-    try {
-      const notifications = await api.getNotifications(controller.signal);
-      if (notificationsController.current !== controller) {
-        return;
-      }
-      console.debug('QMS notifications fetched', notifications.length);
-      const unseen = notifications
-        .reduce<QmsNotificationDto[]>((items, notification) => {
-          if (seenNotificationIds.current.has(notification.notificationId)) {
-            console.debug('QMS notification already dismissed', notification.notificationId);
-            return items;
-          }
-          if (queuedNotificationIds.current.has(notification.notificationId)) {
-            return items;
-          }
-          items.push(notification);
-          return items;
-        }, [])
-        .sort((left, right) => {
-          const priorityDelta = getNotificationPriority(left) - getNotificationPriority(right);
-          if (priorityDelta !== 0) {
-            return priorityDelta;
-          }
-          return left.createdAt.localeCompare(right.createdAt);
-        });
-
-      if (unseen.length === 0) {
-        return;
-      }
-
-      unseen.forEach((notification) => {
-        queuedNotificationIds.current.add(notification.notificationId);
-        console.debug('QMS notification popup queued', notification.notificationId, notification.reason);
-      });
-      setPendingNotifications((current) => [...current, ...unseen]);
-    } catch (caught) {
-      if (!controller.signal.aborted) {
-        console.warn('Notification sync skipped', caught);
-      }
-    } finally {
-      if (notificationsController.current === controller) {
-        notificationsController.current = null;
-      }
-    }
-  }, [api]);
+    return Promise.resolve();
+  }, []);
 
   useEffect(() => {
     requestController.current = new AbortController();
@@ -1599,10 +2255,6 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
   }, [toastQueue]);
 
   useEffect(() => {
-    void loadNotifications();
-  }, [loadNotifications]);
-
-  useEffect(() => {
     if (activeNotification !== null || pendingNotifications.length === 0) {
       return;
     }
@@ -1616,33 +2268,19 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setPendingNotifications(remaining);
   }, [activeNotification, pendingNotifications]);
 
-  useAutoRefresh(screen === 'history' && selectedLocation !== null, BOOKING_POLL_INTERVAL_MS, () => {
-    if (selectedLocation !== null) {
-      void loadHistory(selectedLocation.id, 'background');
-    }
-  });
-
-  useAutoRefresh(screen === 'queue' && selectedLocation !== null, QUEUE_POLL_INTERVAL_MS, () => {
-    if (selectedLocation !== null) {
-      void loadQueue(selectedLocation.id, 'background');
-    }
-  });
-
-  useAutoRefresh(true, NOTIFICATION_POLL_INTERVAL_MS, () => {
-    void loadNotifications();
-  });
-
   const createBooking = useCallback(async () => {
-    const validationMessage = getStrictBookingTimeValidationMessage(bookingDate, bookingTime);
-    if (validationMessage !== null) {
-      const suggestion = buildBookingSuggestionState(bookingDate, bookingTime);
-      setBookingSuggestion(suggestion);
-      if (suggestion === null) {
-        setBookingToastMessage(validationMessage);
+    if (BOOKING_SCHEDULE_ENABLED) {
+      const validationMessage = getStrictBookingTimeValidationMessage(bookingDate, bookingTime);
+      if (validationMessage !== null) {
+        const suggestion = buildBookingSuggestionState(bookingDate, bookingTime);
+        setBookingSuggestion(suggestion);
+        if (suggestion === null) {
+          setBookingToastMessage(validationMessage);
+        }
+        return;
       }
-      return;
     }
-    if (bookingInFlight.current || selectedLocation === null || locationActiveBooking !== null || !hasText(selectedAreaId) || !hasText(selectedServiceId) || !hasText(fullName) || !hasText(bookingDate) || !hasText(bookingTime)) {
+    if (bookingInFlight.current || selectedLocation === null || locationActiveBooking !== null || !hasText(selectedServiceId) || !hasText(fullName) || (BOOKING_SCHEDULE_ENABLED && (!hasText(bookingDate) || !hasText(bookingTime)))) {
       return;
     }
     bookingInFlight.current = true;
@@ -1651,23 +2289,26 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setBookingToastMessage(null);
     setBookingSuggestion(null);
     try {
-      const booking = await api.createBooking({
-        locationId: selectedLocation.id,
-        areaId: selectedAreaId,
-        serviceId: selectedServiceId,
-        fullName: fullName.trim(),
-        bookingDate,
-        bookingTime,
+      const selectedService = services.find((service) => service.id === selectedServiceId);
+      const booking = await queue.createBooking({
+        locationId: selectedLocation.backendId,
+        serviceId: selectedService?.backendId ?? selectedServiceId,
+        // Collected phone/date of birth are kept for future backend support; not currently included in ticket request.
+        customerName: fullName.trim(),
       }, requestController.current?.signal);
-      setCurrentBooking(booking);
-      setLocationActiveBooking(booking);
-      setBookingHistory((current) => [booking, ...current.filter((item) => item.ticketId !== booking.ticketId)]);
+      const submittedPhoneNumber = phoneNumber.trim();
+      const sessionBooking = hasText(submittedPhoneNumber) ? { ...booking, submittedPhoneNumber } : booking;
+      setCurrentBooking(sessionBooking);
+      setLocationActiveBooking(sessionBooking);
+      setBookingHistory((current) => [sessionBooking, ...current.filter((item) => item.ticketId !== sessionBooking.ticketId)]);
       setToastQueue((current) => [
         ...current,
         {
-          toastId: `booking-success-${booking.ticketId}`,
+          toastId: `booking-success-${sessionBooking.ticketId}`,
           title: 'Đặt số thành công',
-          message: `Bạn đã đặt số ${booking.ticketNumber} thành công cho ${booking.serviceName}.`,
+          message: hasText(sessionBooking.ticketNumber)
+            ? `Bạn đã đặt số ${sessionBooking.ticketNumber} thành công.`
+            : 'Phiếu đặt số đã được tạo thành công.',
         },
       ].slice(-3));
       navigate('current-booking');
@@ -1677,8 +2318,105 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       bookingInFlight.current = false;
       setLoading(null);
     }
-  }, [api, bookingDate, bookingTime, fullName, locationActiveBooking, navigate, selectedAreaId, selectedLocation, selectedServiceId]);
+  }, [bookingDate, bookingTime, fullName, locationActiveBooking, navigate, phoneNumber, queue, selectedLocation, selectedServiceId, services]);
 
+  const refreshCurrentBookingStatus =
+  useCallback(async () => {
+    const booking = currentBooking;
+
+    if (
+      bookingStatusInFlight.current ||
+      booking === null ||
+      !hasText(booking.ticketId) ||
+      !hasText(booking.locationId)
+    ) {
+      return;
+    }
+
+    bookingStatusInFlight.current = true;
+
+    try {
+      const refreshed =
+        await queue.getBookingStatus({
+          locationId: booking.locationId,
+          ticketId: booking.ticketId,
+        });
+
+      setCurrentBooking((current) => {
+        if (
+          current === null ||
+          current.ticketId !== refreshed.ticketId
+        ) {
+          return current;
+        }
+
+        return mergeTicketStatus(
+          current,
+          refreshed,
+        );
+      });
+
+      setLocationActiveBooking((current) => {
+        if (
+          current === null ||
+          current.ticketId !== refreshed.ticketId
+        ) {
+          return current;
+        }
+
+        return mergeTicketStatus(
+          current,
+          refreshed,
+        );
+      });
+
+      setBookingHistory((current) =>
+        current.map((ticket) =>
+          ticket.ticketId === refreshed.ticketId
+            ? mergeTicketStatus(
+                ticket,
+                refreshed,
+              )
+            : ticket,
+        ),
+      );
+    } catch (caught) {
+      /*
+       * Polling lỗi tạm thời không được:
+       * - xóa phiếu hiện tại;
+       * - mở banner lỗi mỗi 5 giây;
+       * - thay trạng thái bằng UNKNOWN.
+       */
+      if (
+        caught instanceof QmsApiError &&
+        caught.kind === 'REQUEST_ABORTED'
+      ) {
+        return;
+      }
+
+      console.debug(
+        '[QMS] TICKET STATUS POLL FAILED',
+        {
+          errorKind:
+            caught instanceof QmsApiError
+              ? caught.kind
+              : 'UNKNOWN',
+        },
+      );
+    } finally {
+      bookingStatusInFlight.current = false;
+    }
+  }, [currentBooking, queue]);
+  useAutoRefresh(
+    screen === 'queue' &&
+      currentBooking !== null &&
+      hasText(currentBooking.ticketId) &&
+      hasText(currentBooking.locationId),
+    BOOKING_POLL_INTERVAL_MS,
+    () => {
+      void refreshCurrentBookingStatus();
+    },
+  );
   const cancelCurrentBooking = useCallback(async () => {
     if (bookingInFlight.current || currentBooking === null || !currentBooking.canCancel) {
       return;
@@ -1690,7 +2428,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setLoading('booking-detail');
     setError(null);
     try {
-      const cancelled = await api.cancelTicket(currentBooking.ticketId, requestController.current?.signal);
+      const cancelled = await queue.cancelTicket(currentBooking.ticketId, requestController.current?.signal);
       setCurrentBooking(cancelled);
       setBookingHistory((current) => [cancelled, ...current.filter((item) => item.ticketId !== cancelled.ticketId)]);
     } catch (caught) {
@@ -1699,7 +2437,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       bookingInFlight.current = false;
       setLoading(null);
     }
-  }, [api, currentBooking]);
+  }, [currentBooking, queue]);
 
   const cancelLocationActiveBooking = useCallback(async () => {
     if (bookingInFlight.current || locationActiveBooking === null || !locationActiveBooking.canCancel) {
@@ -1712,7 +2450,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     setLoading('booking-detail');
     setError(null);
     try {
-      const cancelled = await api.cancelTicket(locationActiveBooking.ticketId, requestController.current?.signal);
+      const cancelled = await queue.cancelTicket(locationActiveBooking.ticketId, requestController.current?.signal);
       setLocationActiveBooking(null);
       if (currentBooking?.ticketId === cancelled.ticketId) {
         setCurrentBooking(cancelled);
@@ -1724,7 +2462,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       bookingInFlight.current = false;
       setLoading(null);
     }
-  }, [api, currentBooking, locationActiveBooking]);
+  }, [currentBooking, locationActiveBooking, queue]);
 
   const handleBookingDateChange = useCallback((value: string) => {
     const nextSelection = clampBookingSelection(value, bookingTime);
@@ -1819,7 +2557,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       return;
     }
     if (error.retryTarget === 'services' && selectedLocation !== null) {
-      void loadServices(selectedAreaId);
+      void loadServices();
       return;
     }
     if (error.retryTarget === 'queue' && selectedLocation !== null) {
@@ -1833,27 +2571,29 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
     if (error.retryTarget === 'documents' && selectedLocation !== null) {
       void loadDocuments(selectedLocation.id);
     }
-  }, [error, loadAreas, loadDocuments, loadHistory, loadLocations, loadQueue, loadServices, selectedAreaId, selectedLocation]);
+  }, [error, loadAreas, loadDocuments, loadHistory, loadLocations, loadQueue, loadServices, selectedLocation]);
 
   const runtimeMessage =
     runtimeState.phase === 'initializing'
       ? 'Đang khởi tạo...'
-      : runtimeState.phase === 'ready' && runtimeState.runtime === 'browser-development'
-        ? 'Chế độ phát triển trình duyệt'
-      : runtimeState.phase === 'configuration-error'
-          ? 'Cấu hình Zalo Mini App chưa đầy đủ'
-          : null;
-  const canShowNotificationDebugControls = runtimeState.phase === 'ready' && runtimeState.runtime === 'browser-development';
-  const clearDismissedNotifications = useCallback(() => {
-    clearSeenNotificationIds();
-    seenNotificationIds.current = new Set();
-    queuedNotificationIds.current = new Set();
-    setActiveNotification(null);
-    setPendingNotifications([]);
-    setToastQueue([]);
-    console.debug('QMS dismissed notification cache cleared');
-    void loadNotifications();
-  }, [loadNotifications]);
+      : null;
+
+  void [
+    areas,
+    services,
+    bookingHistory,
+    queueStatus,
+    setFullName,
+    historySyncMessage,
+    queueSyncMessage,
+    loadNotifications,
+    createBooking,
+    cancelCurrentBooking,
+    cancelLocationActiveBooking,
+    handleBookingDateChange,
+    handleBookingTimeChange,
+    applyBookingSuggestion,
+  ];
 
   return (
     <main className="app-shell">
@@ -1862,13 +2602,6 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           {runtimeMessage}
         </section>
       )}
-      {canShowNotificationDebugControls ? (
-        <div className="runtime-actions">
-          <button type="button" className="secondary-button runtime-action-button" onClick={() => void clearDismissedNotifications()}>
-            Xóa popup đã xem
-          </button>
-        </div>
-      ) : null}
       {error !== null && error.retryTarget !== 'areas' && error.retryTarget !== 'services' && error.retryTarget !== 'booking'
         ? <ErrorBanner error={error} onRetry={retry} />
         : null}
@@ -1876,28 +2609,13 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
         <HomeBannerV2
           onGoBooking={() => navigate('locations')}
           onGoHistory={() => {
-            navigate('history');
-            const locationId = currentBooking?.locationId ?? selectedLocation?.id ?? locations[0]?.id;
-            const nextLocation = locationId === undefined ? null : locations.find((location) => location.id === locationId) ?? null;
-            setSelectedLocation(nextLocation);
-            if (locationId !== undefined) {
-              void loadHistory(locationId, 'initial');
-            }
+            navigate('current-booking');
           }}
           onGoQueue={() => {
             navigate('queue');
-            setQueueSyncMessage(null);
-            void Promise.all(locations.map(async (location) => api.getCurrentBooking(location.id, requestController.current?.signal)))
-              .then((bookings) => {
-                const active = (currentBooking !== null && ['WAITING', 'CALLED', 'SERVING'].includes(currentBooking.status) ? currentBooking : null) ?? bookings.find((booking) => booking !== null) ?? null;
-                setCurrentBooking(active);
-                const activeLocation = active === null ? null : locations.find((item) => item.id === active.locationId) ?? null;
-                setSelectedLocation(activeLocation);
-                if (activeLocation !== null) {
-                  void loadQueue(activeLocation.id, 'initial');
-                }
-              })
-              .catch((caught) => setError(mapApiError(caught, 'queue')));
+            if (selectedLocation !== null) {
+              void loadQueue(selectedLocation.id);
+            }
           }}
           onGoDocuments={() => navigate('documents-locations')}
           onOpenNationalPortal={openNationalPortal}
@@ -1909,7 +2627,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
       {screen === 'locations' ? (
         <section className="flow-screen">
           <header className="screen-header">
-            <button type="button" className="back-button" onClick={() => setScreen('home')} aria-label="Quay lại">←</button>
+            <button type="button" className="back-button" onClick={() => setScreen('home')} aria-label="Quay lại"><BackIcon /></button>
             <div>
               <p className="screen-title">Đặt số trực tuyến</p>
               <h1>Chọn đơn vị</h1>
@@ -1917,62 +2635,71 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
             </div>
           </header>
           {loading === 'locations' ? <LoadingState label="Đang tải danh sách địa điểm..." /> : null}
-          <LocationPicker locations={locations} onSelect={(location) => { void loadAreas(location).then(() => navigate('booking')); }} />
+          <LocationPicker locations={locations} onSelect={(location) => {
+            setSelectedLocation(location);
+            navigate('booking');
+            void loadAreas(location);
+          }} />
         </section>
       ) : null}
-      {screen === 'booking' && selectedLocation !== null ? (
-        <BookingScreen
-          location={selectedLocation}
-          areas={areas}
-          services={services}
-          activeBooking={locationActiveBooking}
-          selectedAreaId={selectedAreaId}
-          selectedServiceId={selectedServiceId}
-          fullName={fullName}
-          bookingDate={bookingDate}
-          bookingTime={bookingTime}
-          loadingArea={loading === 'areas'}
-          loadingService={loading === 'services'}
-          submitting={loading === 'booking'}
-          cancellingBooking={loading === 'booking-detail'}
-          areaError={error?.retryTarget === 'areas' ? error : null}
-          serviceError={error?.retryTarget === 'services' ? error : null}
-          bookingToastMessage={bookingToastMessage}
-          onBack={() => setScreen('locations')}
-          onSelectArea={(areaId) => void loadServices(areaId)}
-          onSelectService={(serviceId) => setSelectedServiceId(serviceId)}
-          onFullNameChange={setFullName}
-          onBookingDateChange={handleBookingDateChange}
-          onBookingTimeChange={handleBookingTimeChange}
-          onCancelActiveBooking={() => void cancelLocationActiveBooking()}
-          onDismissBookingToast={() => setBookingToastMessage(null)}
-          onSubmit={() => void createBooking()}
-          onRetry={retry}
-        />
+      {screen === 'booking' ? (
+        selectedLocation === null ? null : (
+          <BookingScreen
+            location={selectedLocation}
+            services={services}
+            activeBooking={locationActiveBooking}
+            selectedServiceId={selectedServiceId}
+            fullName={fullName}
+            phoneNumber={phoneNumber}
+            dateOfBirth={dateOfBirth}
+            bookingDate={bookingDate}
+            bookingTime={bookingTime}
+            loadingService={loading === 'services'}
+            submitting={loading === 'booking'}
+            cancellingBooking={loading === 'booking-detail'}
+            serviceError={error?.retryTarget === 'services' ? error : null}
+            userInfoStatus={zaloUserInfoStatus}
+            phoneStatus={zaloPhoneStatus}
+            phoneMessage={zaloPhoneAttempted ? zaloPhoneMessage : null}
+            userInfoMessage={zaloUserInfoMessage}
+            bookingToastMessage={bookingToastMessage}
+            onBack={() => setScreen('locations')}
+            onSelectService={setSelectedServiceId}
+            onFullNameChange={handleFullNameChange}
+            onPhoneNumberChange={handlePhoneNumberChange}
+            onDateOfBirthChange={handleDateOfBirthChange}
+            onRequestUserInfo={handleRequestUserInfo}
+            onRequestPhoneNumber={handleRequestPhoneNumber}
+            onBookingDateChange={handleBookingDateChange}
+            onBookingTimeChange={handleBookingTimeChange}
+            onCancelActiveBooking={cancelLocationActiveBooking}
+            onDismissBookingToast={() => setBookingToastMessage(null)}
+            onSubmit={createBooking}
+            onRetry={retry}
+          />
+        )
       ) : null}
-      {screen === 'booking' && bookingSuggestion !== null ? (
-        <BookingSuggestionModal
-          suggestion={bookingSuggestion}
-          onAccept={applyBookingSuggestion}
-          onDismiss={() => setBookingSuggestion(null)}
-        />
+      {screen === 'current-booking' ? (
+        currentBooking === null ? (
+          <CurrentBookingEmptyScreen onBack={() => setScreen('home')} />
+        ) : (
+          <BookingDetailScreen
+            booking={currentBooking}
+            cancelling={loading === 'booking-detail'}
+            refreshingStatus={loading === 'booking-detail'}
+            statusMessage={bookingToastMessage}
+            onCancel={() => void cancelCurrentBooking()}
+            onRefreshStatus={() => void refreshCurrentBookingStatus()}
+            onDismissStatusMessage={() => setBookingToastMessage(null)}
+            onHome={() => navigate('home')}
+          />
+        )
       ) : null}
-      {screen === 'current-booking' && currentBooking !== null ? (
-        <BookingDetailScreen
-          booking={currentBooking}
-          cancelling={loading === 'booking-detail'}
-          onCancel={() => void cancelCurrentBooking()}
-          onHome={() => navigate('home')}
-        />
-      ) : null}
-      {screen === 'history' && selectedLocation !== null ? (
-        <HistoryScreen
-          currentBooking={currentBooking}
-          history={bookingHistory}
-          loading={loading === 'history'}
-          syncMessage={historySyncMessage}
+      {screen === 'history' ? (
+        <FeatureUnavailableScreen
+          title="Lịch sử đặt số"
+          subtitle="Chức năng đang được cập nhật"
           onBack={() => setScreen('home')}
-          onViewCurrent={() => navigate('current-booking')}
         />
       ) : null}
       {screen === 'queue' ? (
@@ -1980,11 +2707,20 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           locations={locations}
           location={selectedLocation}
           queueStatus={queueStatus}
-          currentTicketId={currentBooking?.ticketId ?? null}
+          serviceCounters={serviceCounters}
+          currentBooking={currentBooking}
           loading={loading === 'queue'}
           syncMessage={queueSyncMessage}
           onBack={() => setScreen('home')}
-          onSelectLocation={(location) => void loadQueue(location.id, 'initial')}
+          onSelectLocation={(location) => {
+            setSelectedLocation(location);
+            void loadQueue(location.id);
+          }}
+          onRefresh={() => {
+            if (selectedLocation !== null && loading !== 'queue' && queueController.current === null) {
+              void loadQueue(selectedLocation.id);
+            }
+          }}
         />
       ) : null}
       {screen === 'documents-locations' || screen === 'documents' ? (
@@ -1992,6 +2728,7 @@ export function App({ apiClient, initializeRuntime }: AppProps = {}) {
           locations={locations}
           location={screen === 'documents' ? selectedLocation : null}
           documents={locationDocuments}
+          procedures={locationProcedures}
           loading={loading === 'documents'}
           onBack={() => navigate(screen === 'documents' ? 'documents-locations' : 'home')}
           onSelectLocation={(location) => {

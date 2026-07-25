@@ -1,23 +1,44 @@
-// @vitest-environment node
+﻿// @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMockZaloQmsServer, type MockZaloQmsServer } from '../src/index.js';
-import { MockZaloQmsState } from '../src/state.js';
+import { BackendClient, createMockZaloQmsServer, type MockZaloQmsServer } from '../src/index.js';
 
 let server: MockZaloQmsServer;
 let baseUrl: string;
 
-function getRelativeDate(offsetDays = 0): string {
-  const date = new Date();
-  date.setDate(date.getDate() + offsetDays);
-  return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+function mockJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
-async function request<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<{ readonly status: number; readonly body: T; readonly response: Response }> {
+function tokenEnvelope(accessToken = 'access-token', refreshToken = 'refresh-token') {
+  return {
+    message: 'OK',
+    error: '',
+    statusCode: 200,
+    data: { accessToken, refreshToken, user: { username: 'test-user' } },
+  };
+}
+
+function createBackendClient(fetchMock: typeof fetch): BackendClient {
+  return new BackendClient({
+    baseUrl: 'http://backend.test:3000',
+    username: 'test-user',
+    password: 'test-password',
+    timeoutMs: 1000,
+  }, fetchMock);
+}
+
+async function startServer(fetchMock: typeof fetch): Promise<void> {
+  server = createMockZaloQmsServer({ backendClient: createBackendClient(fetchMock) });
+  const port = await server.listen(0);
+  baseUrl = `http://127.0.0.1:${String(port)}`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<{ readonly status: number; readonly body: T; readonly response: Response }> {
   const response = await fetch(`${baseUrl}${path}`, {
     headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
     ...init,
@@ -25,484 +46,590 @@ async function request<T>(
   return { status: response.status, body: (await response.json()) as T, response };
 }
 
-function bookingBody(overrides: Partial<{
-  readonly locationId: string;
-  readonly areaId: string;
-  readonly serviceId: string;
-  readonly fullName: string;
-  readonly bookingDate: string;
-  readonly bookingTime: string;
-}> = {}) {
-  return {
-    locationId: 'loc-cumta',
-    areaId: 'area-justice',
-    serviceId: 'svc-justice-1',
-    fullName: 'Nguyễn Văn A',
-    bookingDate: getRelativeDate(1),
-    bookingTime: '09:30',
-    ...overrides,
-  };
+async function rawRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${baseUrl}${path}`, {
+    headers: { Origin: 'https://h5.zdn.vn', ...(init.headers ?? {}) },
+    ...init,
+  });
 }
 
-beforeEach(async () => {
-  server = createMockZaloQmsServer();
-  const port = await server.listen(0);
-  baseUrl = `http://127.0.0.1:${String(port)}`;
-});
-
-afterEach(async () => {
-  await server.close();
-  vi.useRealTimers();
+beforeEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('mock zalo qms server', () => {
-  it('serves deterministic locations, areas and services', async () => {
+afterEach(async () => {
+  await server?.close();
+  vi.restoreAllMocks();
+});
+
+describe('BackendClient', () => {
+  it('logs in, parses tokens and attaches bearer to protected requests', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope('access-a', 'refresh-a')))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [] }));
+    const client = createBackendClient(fetchMock as unknown as typeof fetch);
+
+    await expect(client.requestBackend('/zaloapp/organizations')).resolves.toEqual([]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('http://backend.test:3000/auth/login');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('authorization')).toBe('Bearer access-a');
+    expect(client.getStatus()).toMatchObject({ authenticated: true, lastLoginStatus: 200, lastRequestStatus: 200 });
+  });
+
+  it('refreshes once after 401 and retries the protected request', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope('access-a', 'refresh-a')))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Unauthorized', error: 'UnauthorizedException', statusCode: 401, data: null }, 401))
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope('access-b', 'refresh-b')))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ id: 'org-1', name: 'Org 1' }] }));
+    const client = createBackendClient(fetchMock as unknown as typeof fetch);
+
+    await expect(client.requestBackend('/zaloapp/organizations')).resolves.toEqual([{ id: 'org-1', name: 'Org 1' }]);
+
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/auth/refresh-token');
+    expect(new Headers(fetchMock.mock.calls[3]?.[1]?.headers).get('authorization')).toBe('Bearer access-b');
+  });
+
+  it('logs in again once when refresh fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope('access-a', 'refresh-a')))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Unauthorized', error: 'UnauthorizedException', statusCode: 401, data: null }, 401))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Unauthorized', error: 'UnauthorizedException', statusCode: 401, data: null }, 401))
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope('access-c', 'refresh-c')))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [] }));
+    const client = createBackendClient(fetchMock as unknown as typeof fetch);
+
+    await expect(client.requestBackend('/zaloapp/services')).resolves.toEqual([]);
+
+    expect(String(fetchMock.mock.calls[3]?.[0])).toBe('http://backend.test:3000/auth/login');
+    expect(new Headers(fetchMock.mock.calls[4]?.[1]?.headers).get('authorization')).toBe('Bearer access-c');
+  });
+
+  it('maps 403 without retry loops', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Forbidden', error: 'ForbiddenException', statusCode: 403, data: null }, 403));
+    const client = createBackendClient(fetchMock as unknown as typeof fetch);
+
+    await expect(client.requestBackend('/zaloapp/services')).rejects.toMatchObject({ code: 'BACKEND_FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps timeout without leaking tokens in status', async () => {
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    const client = new BackendClient({ baseUrl: 'http://backend.test:3000', username: 'test-user', password: 'test-password', timeoutMs: 1 }, fetchMock as unknown as typeof fetch);
+
+    await expect(client.requestBackend('/zaloapp/organizations')).rejects.toMatchObject({ code: 'BACKEND_TIMEOUT' });
+    expect(JSON.stringify(client.getStatus())).not.toContain('access-token');
+    expect(JSON.stringify(client.getStatus())).not.toContain('refresh-token');
+  });
+});
+
+describe('mock zalo qms BFF server', () => {
+  it('supports health without calling backend', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const health = await request<{ readonly ok: true }>('/health');
+
+    expect(health.status).toBe(200);
+    expect(health.body).toEqual({ ok: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('mirrors canonical contents and procedures endpoints with backend envelopes', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: { items: [{ _id: 'content-1', name: 'Nội dung' }] } }))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: { items: [{ _id: 'procedure-1', name: 'Thủ tục' }] } }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const contents = await request<{ readonly data: { readonly items: readonly { readonly _id: string }[] } }>('/contents?page=1&limit=20');
+    const procedures = await request<{ readonly data: { readonly items: readonly { readonly _id: string }[] } }>('/procedures');
+
+    expect(contents.status).toBe(200);
+    expect(contents.body.data.items[0]?._id).toBe('content-1');
+    expect(procedures.status).toBe(200);
+    expect(procedures.body.data.items[0]?._id).toBe('procedure-1');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/contents?page=1&limit=20');
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/procedures');
+  });
+
+  it('mirrors service-counters but removes staff and device from public response', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: {
+          items: [{ _id: 'counter-1', idCounter: 'COUNTER_001', staff: { phone: 'hidden' }, device: { token: 'hidden' } }],
+          pagination: { total: 1 },
+        },
+      }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const counters = await request<{ readonly data: { readonly items: readonly Record<string, unknown>[] } }>('/service-counters');
+
+    expect(counters.status).toBe(200);
+    expect(counters.body.data.items[0]?._id).toBe('counter-1');
+    expect(counters.body.data.items[0]).not.toHaveProperty('staff');
+    expect(counters.body.data.items[0]).not.toHaveProperty('device');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/service-counters');
+  });
+
+  it('keeps backend error status and envelope for canonical read-only endpoints', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Backend error', error: 'InternalServerError', statusCode: 500, data: null }, 500));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const contents = await request<{ readonly message: string; readonly statusCode: number; readonly data: null }>('/contents');
+
+    expect(contents.status).toBe(500);
+    expect(contents.body).toEqual({ message: 'Backend error', error: 'InternalServerError', statusCode: 500, data: null });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/contents');
+  });
+
+  it('mirrors canonical ZaloApp services query exactly', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ _id: 'svc-1', name: 'Raw Service' }] }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const services = await request<{ readonly data: readonly { readonly _id: string; readonly name: string }[] }>('/zaloapp/services?organizationId=mongo-org-1');
+
+    expect(services.status).toBe(200);
+    expect(services.body.data).toEqual([{ _id: 'svc-1', name: 'Raw Service' }]);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/services?organizationId=mongo-org-1');
+  });
+
+  it('mirrors canonical ticket body without field renaming', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Created', error: '', statusCode: 201, data: { _id: 'ticket-1' } }, 201));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const ticket = await request<{ readonly data: { readonly _id: string } }>('/zaloapp/ticket', {
+      method: 'POST',
+      body: JSON.stringify({ customerName: 'Nguyen Van A', serviceId: 'svc-1', organizationId: 'org-1' }),
+    });
+
+    expect(ticket.status).toBe(201);
+    expect(ticket.body.data._id).toBe('ticket-1');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/ticket');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ customerName: 'Nguyen Van A', serviceId: 'svc-1', organizationId: 'org-1' });
+  });
+
+  it('proxies locations and maps organizations', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ idOrg: 'AIoT000', name: 'AIoT Root Organization Demo', address: '', originLogo: null, email: null }] }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
     const locations = await request<{ readonly ok: true; readonly data: readonly { readonly locationId: string; readonly locationName: string; readonly address: string }[] }>('/api/zalo/locations');
-    const areas = await request<{ readonly ok: true; readonly data: readonly { readonly areaId: string; readonly areaName: string; readonly locationId: string }[] }>('/api/zalo/locations/loc-cumta/areas');
-    const services = await request<{ readonly ok: true; readonly data: readonly { readonly serviceId: string; readonly serviceName: string; readonly areaId: string }[] }>('/api/zalo/locations/loc-cumta/services?areaId=area-justice');
 
     expect(locations.status).toBe(200);
-    expect(locations.body.data.length).toBeGreaterThanOrEqual(10);
-    expect(areas.body.data[0]?.areaId).toBe('area-justice');
-    expect(services.body.data[0]?.serviceId).toBe('svc-justice-1');
+    expect(locations.response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(locations.body.data).toEqual([{ locationId: 'AIoT000', locationName: 'AIoT Root Organization Demo', address: '', logoUrl: null, hotline: null, email: null, website: null }]);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
   });
 
-  it('creates a booking with bookingTime and exposes it in current booking', async () => {
-    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly bookingTime: string; readonly mockUserId: string } }>('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody()),
-    });
-    const current = await request<{ readonly ok: true; readonly data: { readonly bookingTime: string } | null }>('/api/zalo/locations/loc-cumta/bookings/current', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-    });
+  it('resolves public idOrg to backend organization _id before loading services', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [
+          { _id: 'mongo-org-001', idOrg: 'AIoT001', name: 'Other Organization' },
+          { _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' },
+        ],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [
+          { _id: 'svc-1', idService: 'Demo_001', name: 'Tư Pháp - Hộ Tịch', organization: { _id: 'mongo-org-000', idOrg: 'AIoT000' }, status: 1, description: '' },
+        ],
+      }));
+    await startServer(fetchMock as unknown as typeof fetch);
 
-    expect(created.status).toBe(201);
-    expect(created.body.data.bookingTime).toBe(bookingBody().bookingTime);
-    expect(created.body.data.mockUserId).toBe('user-a');
-    expect(current.body.data?.bookingTime).toBe(bookingBody().bookingTime);
+    const services = await request<{ readonly ok: true; readonly data: readonly { readonly serviceId: string; readonly locationId: string }[] }>('/api/zalo/locations/AIoT000/services');
+
+    expect(services.status).toBe(200);
+    expect(services.body.data).toEqual([expect.objectContaining({ serviceId: 'Demo_001', locationId: 'AIoT000' })]);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/zaloapp/services?organizationId=mongo-org-000');
   });
 
-  it('blocks same user from creating a second active booking at the same location', async () => {
-    await request('/api/zalo/bookings', {
+  it('creates a real backend ticket with resolved MongoDB organization and service IDs', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-svc-001', idService: 'Demo_001', name: 'Tư Pháp - Hộ Tịch', organization: { _id: 'mongo-org-000', idOrg: 'AIoT000' } }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'Created',
+        error: '',
+        statusCode: 201,
+        data: {
+          _id: 'mongo-ticket-001',
+          idTicket: 'TICKET_001',
+          ticketNumber: 'A001',
+          customerName: 'Nguyen Van A',
+          service: { _id: 'mongo-svc-001', idService: 'Demo_001', name: 'Tư Pháp - Hộ Tịch' },
+          organization: { _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' },
+          status: 'WAITING',
+          createdAt: '2026-07-21T01:00:00.000Z',
+        },
+      }, 201));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly ticketNumber: string; readonly serviceId: string; readonly fullName: string } }>('/api/zalo/bookings', {
       method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody()),
-    });
-    const duplicate = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ bookingTime: '09:35' })),
+      body: JSON.stringify({
+        locationId: 'AIoT000',
+        serviceId: 'Demo_001',
+        customerName: '  Nguyen Van A  ',
+      }),
     });
 
-    expect(duplicate.status).toBe(409);
-    expect(duplicate.body.error.code).toBe('ACTIVE_BOOKING_EXISTS');
+    expect(response.status).toBe(201);
+    expect(response.body.data).toEqual(expect.objectContaining({
+      ticketId: 'TICKET_001',
+      ticketNumber: 'A001',
+      serviceId: 'Demo_001',
+      fullName: 'Nguyen Van A',
+    }));
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/zaloapp/services?organizationId=mongo-org-000');
+    expect(String(fetchMock.mock.calls[3]?.[0])).toBe('http://backend.test:3000/zaloapp/ticket');
+    expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+      customerName: 'Nguyen Van A',
+      serviceId: 'mongo-svc-001',
+      organizationId: 'mongo-org-000',
+    });
   });
 
-  it('allows same user at a different location and different users at the same location', async () => {
-    const first = await request('/api/zalo/bookings', {
+  it('exposes backend _id as public ticketId when ticketId and idTicket are missing', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-svc-001', idService: 'Demo_001', name: 'Tư Pháp - Hộ Tịch', organization: { _id: 'mongo-org-000', idOrg: 'AIoT000' } }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'Created',
+        error: '',
+        statusCode: 201,
+        data: {
+          _id: 'mongo-ticket-001',
+          ticketNumber: 'A001',
+          customerName: 'Nguyen Van A',
+          status: 'WAITING',
+        },
+      }, 201));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly ticketNumber: string } }>('/api/zalo/bookings', {
       method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody()),
-    });
-    const secondLocation = await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({
-        locationId: 'loc-aiot',
-        areaId: 'area-justice',
-        serviceId: 'svc-aiot-1',
-        bookingTime: '10:00',
-      })),
-    });
-    const differentUser = await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-      body: JSON.stringify(bookingBody({ bookingTime: '10:05' })),
+      body: JSON.stringify({ locationId: 'AIoT000', serviceId: 'Demo_001', customerName: 'Nguyen Van A' }),
     });
 
-    expect(first.status).toBe(201);
-    expect(secondLocation.status).toBe(201);
-    expect(differentUser.status).toBe(201);
+    expect(response.status).toBe(201);
+    expect(response.body.data).toEqual(expect.objectContaining({
+      ticketId: 'mongo-ticket-001',
+      ticketNumber: 'A001',
+    }));
   });
 
-  it('allows rebooking after the old ticket is cancelled', async () => {
-    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
+  it('rejects ticket creation when the public service does not belong to the organization', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-svc-002', idService: 'Demo_002', name: 'Dịch vụ khác', organization: { _id: 'mongo-org-000', idOrg: 'AIoT000' } }],
+      }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/bookings', {
       method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody()),
-    });
-    const cancelled = await request('/api/zalo/bookings/' + created.body.data.ticketId + '/cancel', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-    });
-    const rebooked = await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ bookingTime: '10:10' })),
+      body: JSON.stringify({ locationId: 'AIoT000', serviceId: 'Demo_001', customerName: 'Nguyen Van A' }),
     });
 
-    expect(cancelled.status).toBe(200);
-    expect(rebooked.status).toBe(201);
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('BACKEND_INVALID_RESPONSE');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('filters current booking and history by mock user header', async () => {
-    const createdA = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
+  it('loads real ticket status through the backend POST contract', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 200,
+        data: [{ _id: 'mongo-org-000', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }],
+      }))
+      .mockResolvedValueOnce(mockJsonResponse({
+        message: 'OK',
+        error: '',
+        statusCode: 201,
+        data: {
+          ticketId: 'TICKET_001',
+          ticketNumber: 'A001',
+          status: 'CALLED',
+          currentNumber: 'A001',
+          waitingCount: 0,
+          counter: { name: 'Quầy 1' },
+          updatedAt: '2026-07-21T01:05:00.000Z',
+        },
+      }, 201));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: true; readonly data: { readonly ticketId: string; readonly status: string; readonly counterName: string; readonly waitingCount: number } }>('/api/zalo/bookings/status', {
       method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ fullName: 'Người A' })),
-    });
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-      body: JSON.stringify(bookingBody({ fullName: 'Người B', bookingTime: '09:35' })),
-    });
-    await request('/api/zalo/bookings/' + createdA.body.data.ticketId + '/cancel', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+      body: JSON.stringify({ locationId: 'AIoT000', ticketId: 'TICKET_001' }),
     });
 
-    const historyA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketId: string }[] }>('/api/zalo/locations/loc-cumta/bookings/history', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual(expect.objectContaining({ ticketId: 'TICKET_001', status: 'CALLING', counterName: 'Quầy 1', waitingCount: 0 }));
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/zaloapp/ticket-status');
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      ticketId: 'TICKET_001',
+      organizationId: 'mongo-org-000',
     });
-    const historyB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketId: string }[] }>('/api/zalo/locations/loc-cumta/bookings/history', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-    });
-    const currentB = await request<{ readonly ok: true; readonly data: { readonly fullName: string } | null }>('/api/zalo/locations/loc-cumta/bookings/current', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-b' },
-    });
-
-    expect(historyA.body.data).toHaveLength(1);
-    expect(historyB.body.data).toHaveLength(0);
-    expect(currentB.body.data?.fullName).toBe('Người B');
   });
 
-  it('keeps queue status global and never exposes fullName', async () => {
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody({ fullName: 'Người dùng thử' })),
-    });
-    const queue = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly serviceId: string; readonly waitingCount: number }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+  it('validates ticket status input before calling backend', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
 
-    expect(queue.body.data.counters.find((counter) => counter.serviceId === 'svc-justice-1')?.waitingCount).toBe(1);
-    expect(JSON.stringify(queue.body)).not.toContain('Người dùng thử');
-    expect(JSON.stringify(queue.body)).not.toContain('fullName');
-    expect(JSON.stringify(queue.body)).not.toContain('qrPayload');
+    const response = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/bookings/status', {
+      method: 'POST',
+      body: JSON.stringify({ locationId: 'AIoT000', ticketId: '' }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('BACKEND_INVALID_RESPONSE');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('returns stable location documents without exposing booking PII', async () => {
-    const documents = await request<{ readonly ok: true; readonly data: readonly { readonly documentId: string; readonly title: string; readonly documentType: string; readonly fullName?: string }[] }>('/api/zalo/locations/loc-cumta/documents');
+  it('does not call backend services without a selected organization', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
 
-    expect(documents.status).toBe(200);
-    expect(documents.body.data.length).toBeGreaterThan(0);
-    expect(documents.body.data[0]?.documentId).toBe('doc-land-1');
-    expect(JSON.stringify(documents.body)).not.toContain('Nguyễn Văn A');
-    expect(JSON.stringify(documents.body)).not.toContain('fullName');
+    const services = await request<{ readonly ok: false; readonly error: { readonly code: string; readonly message: string } }>('/api/zalo/services');
+
+    expect(services.status).toBe(400);
+    expect(services.body.ok).toBe(false);
+    expect(services.body.error.message).toContain('Vui l');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('does not mutate queue state when queue-status is fetched repeatedly', async () => {
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'queue-user' },
-      body: JSON.stringify(bookingBody({ bookingDate: getRelativeDate(1), bookingTime: '09:30' })),
-    });
+  it('returns a clear 404 when organization alias is not found for services', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ _id: 'mongo-org-001', idOrg: 'AIoT001', name: 'Other Organization' }] }));
+    await startServer(fetchMock as unknown as typeof fetch);
 
-    const first = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly waitingCount: number; readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
-    const second = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly waitingCount: number; readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
+    const services = await request<{ readonly ok: false; readonly error: { readonly code: string; readonly message: string } }>('/api/zalo/locations/AIoT000/services');
 
-    expect(first.body.data.counters[0]?.waitingCount).toBe(second.body.data.counters[0]?.waitingCount);
-    expect(first.body.data.counters[0]?.currentTicket).toEqual(second.body.data.counters[0]?.currentTicket);
-    const notifications = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
-    expect(notifications.body.data).toEqual([]);
+    expect(services.status).toBe(404);
+    expect(services.body.ok).toBe(false);
+    expect(services.body.error.message).toContain('Kh');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
   });
 
-  it('validates bookingTime format, 5-minute slots and working-hour window', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-07-01T09:22:00'));
-    const today = '2026-07-01';
-    const invalidFormat = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody({ bookingTime: '9:3' })),
-    });
-    const tooSoonToday = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:20' })),
-    });
-    const exactRoundedTime = await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'rounded-user' },
-      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:25' })),
-    });
-    const invalidMinuteStep = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '09:27' })),
-    });
-    const outsideWorkingHours = await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody({ bookingDate: today, bookingTime: '21:00' })),
-    });
+  it('maps services and returns BACKEND_NOT_SUPPORTED for legacy read-only routes outside the four APIs', async () => {
+    const organizationEnvelope = mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ _id: '64f000000000000000000001', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }] });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(organizationEnvelope.clone())
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'OK', error: '', statusCode: 200, data: [{ idService: 'Demo_002 ', name: '2. Xây Dựng - Đất đai', organization: { _id: '64f000000000000000000001', idOrg: 'AIoT000', name: 'AIoT Root Organization Demo' }, description: '' }] }));
+    await startServer(fetchMock as unknown as typeof fetch);
 
-    expect(invalidFormat.status).toBe(400);
-    expect(tooSoonToday.status).toBe(400);
-    expect(exactRoundedTime.status).toBe(201);
-    expect(invalidMinuteStep.status).toBe(400);
-    expect(outsideWorkingHours.status).toBe(400);
+    const services = await request<{ readonly ok: true; readonly data: readonly { readonly serviceId: string; readonly serviceCode: string; readonly locationId: string }[] }>('/api/zalo/locations/AIoT000/services');
+    const documents = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/documents');
+    const procedures = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/procedures');
+    const workingTimes = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/working-times');
+    const counters = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/service-counters');
+
+    expect(services.body.data).toEqual([expect.objectContaining({ serviceId: 'Demo_002', serviceCode: 'Demo_002', locationId: 'AIoT000' })]);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://backend.test:3000/zaloapp/organizations');
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe('http://backend.test:3000/zaloapp/services?organizationId=64f000000000000000000001');
+    expect(documents.status).toBe(501);
+    expect(procedures.status).toBe(501);
+    expect(workingTimes.status).toBe(501);
+    expect(counters.status).toBe(501);
+    expect(documents.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(procedures.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(workingTimes.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(counters.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('supports health, CORS preflight and deterministic reset', async () => {
-    expect((await request('/health')).status).toBe(200);
-    const preflight = await fetch(`${baseUrl}/api/zalo/locations`, {
+  it('returns BACKEND_NOT_SUPPORTED for procedures without falling back to fake data', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const procedures = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/procedures');
+
+    expect(procedures.status).toBe(501);
+    expect(procedures.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not evaluate procedure organization aliases because procedures are outside the official ZaloApp flow', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const procedures = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/procedures');
+
+    expect(procedures.status).toBe(501);
+    expect(procedures.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns BACKEND_NOT_SUPPORTED for limit-counters and surveys outside the official ZaloApp flow', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const limitCounters = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/limit-counters');
+    const surveys = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/AIoT000/surveys');
+
+    expect(limitCounters.status).toBe(501);
+    expect(surveys.status).toBe(501);
+    expect(limitCounters.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(surveys.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty areas list without falling back to fake area data', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const areas = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/locations/AIoT000/areas');
+
+    expect(areas.status).toBe(200);
+    expect(areas.body.data).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns BACKEND_FORBIDDEN when backend denies master-data access', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ message: 'Forbidden', error: 'ForbiddenException', statusCode: 403, data: null }, 403));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: false; readonly error: { readonly code: string; readonly message: string } }>('/api/zalo/locations');
+
+    expect(response.status).toBe(502);
+    expect(response.response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.response.headers.get('content-type')).toContain('application/json');
+    expect(response.body.error.code).toBe('BACKEND_FORBIDDEN');
+    expect(response.body.error.message).toBe('Backend từ chối quyền truy cập dữ liệu.');
+  });
+
+  it('returns BACKEND_INVALID_RESPONSE for invalid backend envelopes', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(tokenEnvelope()))
+      .mockResolvedValueOnce(mockJsonResponse({ ok: true, items: [] }));
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations');
+
+    expect(response.status).toBe(502);
+    expect(response.body.error.code).toBe('BACKEND_INVALID_RESPONSE');
+  });
+
+  it('returns BACKEND_NOT_SUPPORTED for queue and notification public endpoints', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const queue = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/locations/org-1/queue-status');
+    const notifications = await request<{ readonly ok: false; readonly error: { readonly code: string } }>('/api/zalo/notifications');
+
+    expect(queue.status).toBe(501);
+    expect(notifications.status).toBe(501);
+    expect(queue.response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(notifications.response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(queue.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(notifications.body.error.code).toBe('BACKEND_NOT_SUPPORTED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('handles OPTIONS preflight with wildcard CORS headers', async () => {
+    const fetchMock = vi.fn();
+    await startServer(fetchMock as unknown as typeof fetch);
+
+    const response = await rawRequest('/api/zalo/locations', {
       method: 'OPTIONS',
-      headers: { Origin: 'http://127.0.0.1:5173' },
-    });
-    expect(preflight.status).toBe(204);
-    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('X-QMS-Mock-User-Id');
-
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody()),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    await request('/api/zalo/dev/reset', { method: 'POST' });
-    const tickets = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/bookings?locationId=loc-cumta');
-    const notifications = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
-
-    expect(tickets.body.data).toEqual([]);
-    expect(notifications.body.data).toEqual([]);
-  });
-
-  it('creates CALLED and NEAR_TURN_QUEUE notifications by aheadCount without duplicates', async () => {
-    for (let index = 1; index <= 4; index += 1) {
-      await request('/api/zalo/bookings', {
-        method: 'POST',
-        headers: { 'X-QMS-Mock-User-Id': `user-${index}` },
-        body: JSON.stringify(bookingBody({ fullName: `Người dùng ${index}`, bookingTime: `09:${String(25 + (index * 5)).padStart(2, '0')}` })),
-      });
-    }
-
-    const firstCall = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly ticketNumber: string; readonly status: string } | null } }>('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly message: string; readonly recipientUserId: string; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
-
-    expect(firstCall.body.data.ticket?.ticketNumber).toBe('0001');
-    expect(firstCall.body.data.ticket?.status).toBe('SERVING');
-    expect(notifications.body.data).toHaveLength(3);
-    expect(notifications.body.data.find((item) => item.reason === 'CALLED')).toMatchObject({
-      ticketNumber: '0001',
-      recipientUserId: 'user-1',
-      message: 'Đã đến lượt số 0001. Vui lòng đến Quầy 01 để được phục vụ.',
-    });
-    expect(notifications.body.data.filter((item) => item.reason === 'NEAR_TURN_QUEUE')).toEqual([
-      expect.objectContaining({ ticketNumber: '0003', aheadCount: 1 }),
-      expect.objectContaining({ ticketNumber: '0004', aheadCount: 2 }),
-    ]);
-
-    await request('/api/zalo/dev/evaluate-notifications', { method: 'POST', body: JSON.stringify({ locationId: 'loc-cumta' }) });
-    const secondNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
-
-    expect(secondNotifications.body.data).toHaveLength(3);
-  });
-
-  it('filters public notifications by X-QMS-Mock-User-Id while dev notifications stay global', async () => {
-    for (let index = 1; index <= 4; index += 1) {
-      await request('/api/zalo/bookings', {
-        method: 'POST',
-        headers: { 'X-QMS-Mock-User-Id': `user-${index}` },
-        body: JSON.stringify(bookingBody({ fullName: `Người dùng ${index}`, bookingTime: `10:${String((index - 1) * 5).padStart(2, '0')}` })),
-      });
-    }
-
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
+      headers: {
+        Origin: 'https://h5.zdn.vn',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'Content-Type, X-QMS-Mock-User-Id, X-Request-ID',
+      },
     });
 
-    const publicUserA = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly locationId: string; readonly recipientUserId: string; readonly aheadCount?: number; readonly fullName?: string }[] }>('/api/zalo/notifications', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-1' },
-    });
-    const publicUserB = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/notifications', {
-      headers: { 'X-QMS-Mock-User-Id': 'user-4' },
-    });
-    const devNotifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly recipientUserId: string; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
-
-    expect(publicUserA.body.data).toHaveLength(1);
-    expect(publicUserA.body.data[0]).toMatchObject({
-      ticketNumber: '0001',
-      reason: 'CALLED',
-      locationId: 'loc-cumta',
-      recipientUserId: 'user-1',
-    });
-    expect('fullName' in (publicUserA.body.data[0] ?? {})).toBe(false);
-    expect(publicUserB.body.data).toEqual([
-      expect.objectContaining({
-        ticketNumber: '0004',
-        reason: 'NEAR_TURN_QUEUE',
-        aheadCount: 2,
-      }),
-    ]);
-    expect(devNotifications.body.data).toHaveLength(3);
-    expect(devNotifications.body.data.map((item) => item.recipientUserId)).toEqual(['user-1', 'user-3', 'user-4']);
-  });
-
-  it('returns dev bookings with mockUserId for notification debugging', async () => {
-    const created = await request<{ readonly ok: true; readonly data: { readonly ticketId: string } }>('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'user-a' },
-      body: JSON.stringify(bookingBody()),
-    });
-
-    const bookings = await request<{ readonly ok: true; readonly data: readonly {
-      readonly ticketId: string;
-      readonly ticketNumber: string;
-      readonly fullName: string;
-      readonly locationId: string;
-      readonly serviceId: string;
-      readonly status: string;
-      readonly mockUserId: string;
-      readonly bookingDate: string;
-      readonly bookingTime: string;
-    }[] }>('/api/zalo/dev/bookings');
-
-    expect(bookings.status).toBe(200);
-    expect(bookings.body.data).toEqual([
-      expect.objectContaining({
-        ticketId: created.body.data.ticketId,
-        locationId: 'loc-cumta',
-        serviceId: 'svc-justice-1',
-        status: 'WAITING',
-        mockUserId: 'user-a',
-        bookingDate: expect.any(String),
-        bookingTime: '09:30',
-      }),
-    ]);
-  });
-
-  it('creates NEAR_TURN_TIME only when evaluate-notifications is called within 30 minutes', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-07-01T09:00:00'));
-
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'time-near-user' },
-      body: JSON.stringify(bookingBody({ bookingDate: '2026-07-01', bookingTime: '09:30' })),
-    });
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'time-far-user' },
-      body: JSON.stringify(bookingBody({ locationId: 'loc-aiot', areaId: 'area-justice', serviceId: 'svc-aiot-1', bookingDate: '2026-07-01', bookingTime: '09:35' })),
-    });
-
-    const beforeEvaluate = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
-    const evaluated = await request<{ readonly ok: true; readonly data: { readonly notifications: readonly { readonly locationId: string; readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly message: string }[] } }>('/api/zalo/dev/evaluate-notifications', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly locationId: string; readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly message: string }[] }>('/api/zalo/dev/notifications');
-
-    expect(beforeEvaluate.body.data).toEqual([]);
-    expect(evaluated.body.data.notifications.filter((item) => item.reason === 'NEAR_TURN_TIME')).toHaveLength(1);
-    expect(evaluated.body.data.notifications.find((item) => item.reason === 'NEAR_TURN_TIME')).toMatchObject({
-      locationId: 'loc-cumta',
-      ticketNumber: '0001',
-      reason: 'NEAR_TURN_TIME',
-      message: 'Số thứ tự 0001 của bạn còn khoảng 30 phút đến giờ đặt. Vui lòng chuẩn bị đến đơn vị.',
-    });
-    expect(notifications.body.data.some((item) => item.locationId === 'loc-aiot' && item.reason === 'NEAR_TURN_TIME')).toBe(false);
-  });
-
-  it('creates a new NEAR_TURN_QUEUE notification when aheadCount drops from 2 to 1', async () => {
-    for (let index = 1; index <= 4; index += 1) {
-      await request('/api/zalo/bookings', {
-        method: 'POST',
-        headers: { 'X-QMS-Mock-User-Id': `queue-user-${index}` },
-        body: JSON.stringify(bookingBody({ fullName: `Queue ${index}`, bookingTime: `11:${String((index - 1) * 5).padStart(2, '0')}` })),
-      });
-    }
-
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    await request('/api/zalo/dev/complete-current', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-
-    const notifications = await request<{ readonly ok: true; readonly data: readonly { readonly ticketNumber: string; readonly reason: 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED'; readonly aheadCount?: number }[] }>('/api/zalo/dev/notifications');
-    const ticket0004QueueNotifications = notifications.body.data.filter((item) => item.ticketNumber === '0004' && item.reason === 'NEAR_TURN_QUEUE');
-
-    expect(ticket0004QueueNotifications).toEqual([
-      expect.objectContaining({ aheadCount: 2 }),
-      expect.objectContaining({ aheadCount: 1 }),
-    ]);
-  });
-
-  it('resets notification logs independently', async () => {
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      body: JSON.stringify(bookingBody()),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-
-    const beforeReset = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
-    await request('/api/zalo/dev/reset-notifications', { method: 'POST' });
-    const afterReset = await request<{ readonly ok: true; readonly data: readonly unknown[] }>('/api/zalo/dev/notifications');
-
-    expect(beforeReset.body.data.length).toBeGreaterThan(0);
-    expect(afterReset.body.data).toEqual([]);
-  });
-
-  it('completes the current ticket only through the manual dev endpoint', async () => {
-    await request('/api/zalo/bookings', {
-      method: 'POST',
-      headers: { 'X-QMS-Mock-User-Id': 'manual-user' },
-      body: JSON.stringify(bookingBody()),
-    });
-    await request('/api/zalo/dev/call-next', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-
-    const beforeComplete = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
-    const completed = await request<{ readonly ok: true; readonly data: { readonly ticket: { readonly status: string } | null } }>('/api/zalo/dev/complete-current', {
-      method: 'POST',
-      body: JSON.stringify({ locationId: 'loc-cumta' }),
-    });
-    const afterComplete = await request<{ readonly ok: true; readonly data: { readonly counters: readonly { readonly currentTicket: { readonly ticketNumber: string } | null }[] } }>('/api/zalo/locations/loc-cumta/queue-status');
-
-    expect(beforeComplete.body.data.counters[0]?.currentTicket?.ticketNumber).toBe('0001');
-    expect(completed.body.data.ticket?.status).toBe('COMPLETED');
-    expect(afterComplete.body.data.counters[0]?.currentTicket).toBeNull();
-  });
-
-  it('keeps queue transitions manual in MockZaloQmsState', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-06-29T10:00:00.000Z'));
-    const state = new MockZaloQmsState();
-    const ticket = state.createBooking('user-a', 'loc-cumta', 'area-justice', 'svc-justice-1', 'Người dùng thử', '2026-06-30', '09:30');
-
-    expect(state.getTicket(ticket.ticketId).status).toBe('WAITING');
-    state.tickQueueSimulation();
-    expect(state.getTicket(ticket.ticketId).status).toBe('WAITING');
-    state.callNext('loc-cumta');
-    expect(state.getTicket(ticket.ticketId).status).toBe('SERVING');
-    state.completeCurrent('loc-cumta');
-    expect(state.getTicket(ticket.ticketId).status).toBe('COMPLETED');
-    expect(state.getCurrentBooking('user-a', 'loc-cumta')).toBeNull();
-    expect(state.listHistory('user-a', 'loc-cumta').some((item) => item.ticketId === ticket.ticketId)).toBe(true);
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, POST, OPTIONS');
+    expect(response.headers.get('access-control-allow-headers')).toBe('Content-Type, X-QMS-Mock-User-Id, X-Request-ID');
+    expect(response.headers.get('access-control-max-age')).toBe('86400');
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

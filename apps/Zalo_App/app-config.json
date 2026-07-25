@@ -1,8 +1,8 @@
 {
   "app": {
-    "title": "Tuan QMS",
+    "title": "AIoT JSC QMS",
     "headerColor": "#0068ff",
-    "headerTitle": "Tuan QMS",
+    "headerTitle": "AIoT JSC QMS",
     "textColor": "white",
     "leftButton": "back",
     "statusBar": "normal",

@@ -1,0 +1,233 @@
+{
+  "info": {
+    "name": "QMS Real Backend - ZaloApp Official Flow",
+    "description": "Postman tests for the current official ZaloApp backend flow. Keep credentials and tokens in environment/current values only; do not save real secrets into this collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 Auth - Login",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": {
+          "raw": "{{backendBaseUrl}}/auth/login",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["auth", "login"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('login returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "pm.test('login envelope has data.accessToken', () => pm.expect(json.data && json.data.accessToken).to.be.a('string'));",
+            "pm.environment.set('accessToken', json.data.accessToken);",
+            "pm.environment.set('refreshToken', json.data.refreshToken || '');"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "02 ZaloApp - Organizations",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": {
+          "raw": "{{backendBaseUrl}}/zaloapp/organizations",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["zaloapp", "organizations"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('organizations returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const data = Array.isArray(json.data) ? json.data : [];",
+            "pm.test('organizations data is array', () => pm.expect(data).to.be.an('array'));",
+            "const preferred = data.find((org) => org.idOrg === pm.environment.get('organizationCode')) || data[0];",
+            "if (preferred) {",
+            "  pm.environment.set('organizationId', preferred._id || '');",
+            "  pm.environment.set('organizationCode', preferred.idOrg || '');",
+            "}"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "03 ZaloApp - Services by Organization",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": {
+          "raw": "{{backendBaseUrl}}/zaloapp/services?organizationId={{organizationId}}",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["zaloapp", "services"],
+          "query": [{ "key": "organizationId", "value": "{{organizationId}}" }]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('services returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const data = Array.isArray(json.data) ? json.data : [];",
+            "pm.test('services data is array', () => pm.expect(data).to.be.an('array'));",
+            "const active = data.find((service) => service.deleted !== true && (service.status === 1 || service.status === '1'));",
+            "const selected = active || data[0];",
+            "if (selected) {",
+            "  pm.environment.set('serviceMongoId', selected._id || '');",
+            "  pm.environment.set('serviceCode', (selected.idService || '').trim());",
+            "}"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "04 ZaloApp - Create Ticket",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerName\": \"{{customerName}}\",\n  \"serviceId\": \"{{serviceMongoId}}\",\n  \"organizationId\": \"{{organizationId}}\"\n}"
+        },
+        "url": {
+          "raw": "{{backendBaseUrl}}/zaloapp/ticket",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["zaloapp", "ticket"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('create ticket returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "pm.test('ticket has _id', () => pm.expect(json.data && json.data._id).to.be.a('string'));",
+            "pm.environment.set('ticketId', json.data._id);",
+            "pm.environment.set('ticketNumber', String(json.data.ticketNumber || ''));",
+            "pm.test('customerName backend behavior visible', () => pm.expect(json.data).to.have.property('customerName'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "05 ZaloApp - Ticket Status",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticketId\": \"{{ticketId}}\",\n  \"organizationId\": \"{{organizationId}}\"\n}"
+        },
+        "url": {
+          "raw": "{{backendBaseUrl}}/zaloapp/ticket-status",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["zaloapp", "ticket-status"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('ticket status returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "pm.test('ticket status data has status', () => pm.expect(json.data).to.have.property('status'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "06 Read - Service Counters",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": {
+          "raw": "{{backendBaseUrl}}/service-counters",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["service-counters"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('service-counters returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('service-counters data.items is array', () => pm.expect(items).to.be.an('array'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "07 Read - Procedures",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": {
+          "raw": "{{backendBaseUrl}}/procedures",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["procedures"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('procedures returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('procedures data.items is array', () => pm.expect(items).to.be.an('array'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "08 Read - Contents",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": {
+          "raw": "{{backendBaseUrl}}/contents",
+          "host": ["{{backendBaseUrl}}"],
+          "path": ["contents"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('contents returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('contents data.items is array', () => pm.expect(items).to.be.an('array'));"
+          ]
+        }
+      }]
+    }
+  ]
+}

@@ -1,9 +1,13 @@
-import { getMockUserId } from './mock-user';
-
-export interface QmsLocationDto {
+﻿export interface QmsLocationDto {
   readonly locationId: string;
+  readonly organizationId?: string;
+  readonly organizationCode?: string;
   readonly locationName: string;
   readonly address: string;
+  readonly logoUrl?: string | null;
+  readonly hotline?: string | null;
+  readonly email?: string | null;
+  readonly website?: string | null;
 }
 
 export interface QmsAreaDto {
@@ -14,36 +18,161 @@ export interface QmsAreaDto {
 
 export interface QmsServiceDto {
   readonly serviceId: string;
+  readonly backendServiceId?: string;
   readonly serviceName: string;
   readonly serviceCode: string;
   readonly areaId: string;
+  readonly areaName?: string | null;
   readonly locationId: string;
   readonly description: string | null;
   readonly bookingEnabled: boolean;
 }
 
-export type QmsTicketStatus = 'WAITING' | 'CALLED' | 'SERVING' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED';
+export type QmsDocumentType = 'LINK' | 'PDF' | 'TEXT';
+
+export interface QmsLocationDocumentDto {
+  readonly documentId: string;
+  readonly documentCode?: string;
+  readonly title: string;
+  readonly description: string | null;
+  readonly documentType: QmsDocumentType;
+  readonly url: string | null;
+  readonly content: string | null;
+  readonly mediaContent?: string | null;
+  readonly updatedAt: string;
+  readonly organizationId?: string;
+  readonly organizationCode?: string;
+  readonly organizationName?: string;
+}
+
+export type QmsProcedureStatus = 'ACTIVE' | 'INACTIVE';
+
+export interface QmsProcedureDto {
+  readonly procedureId: string;
+  readonly procedureName: string;
+  readonly description: string | null;
+  readonly locationId: string;
+  readonly organizationId?: string;
+  readonly organizationCode?: string;
+  readonly organizationName?: string;
+  readonly status: QmsProcedureStatus;
+  readonly qrContent: string | null;
+  readonly updatedAt: string;
+}
+
+export interface QmsWorkingTimeDto {
+  readonly workingTimeId: string;
+  readonly locationId: string;
+  readonly locationName: string;
+  readonly dayOfWeek: string;
+  readonly openTime: string | null;
+  readonly closeTime: string | null;
+  readonly isClosed: boolean;
+}
+
+export interface QmsServiceCounterDto {
+  readonly serviceCounterId: string;
+  readonly counterObjectId?: string;
+  readonly counterId: string;
+  readonly counterName: string;
+  readonly locationId: string;
+  readonly organizationId?: string;
+  readonly organizationCode?: string;
+  readonly locationName: string;
+  readonly serviceId: string | null;
+  readonly serviceCode?: string | null;
+  readonly serviceName: string | null;
+  readonly startNumber: number | null;
+  readonly description?: string | null;
+  readonly status: 'OPEN' | 'CLOSED';
+}
+
+export interface QmsDeviceDto {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly locationId: string | null;
+  readonly locationName: string | null;
+  readonly status: string | null;
+}
+
+export type QmsTicketStatus =
+  | 'WAITING'
+  | 'CALLING'
+  | 'CALLED'
+  | 'SERVING'
+  | 'FINISHED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'EXPIRED'
+  | 'UNKNOWN';
+
+export interface QmsPreviousWaitingTicketDto {
+  readonly ticketId: string;
+  readonly ticketNumber: string;
+  readonly status: QmsTicketStatus;
+
+  readonly counterId?: string;
+  readonly counterObjectId?: string;
+  readonly counterName?: string;
+
+  readonly priorityLevel?: number;
+  readonly createdAt?: string;
+}
 
 export interface QmsTicketDto {
   readonly ticketId: string;
   readonly ticketNumber: string;
+
   readonly locationId: string;
   readonly locationName: string;
+
   readonly areaId: string;
   readonly areaName: string;
+
   readonly serviceId: string;
   readonly serviceName: string;
+
   readonly fullName: string;
   readonly bookingDate: string;
   readonly bookingTime: string;
+
   readonly status: QmsTicketStatus;
+
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly checkInExpiresAt: string;
+
   readonly qrPayload: string;
   readonly canCancel: boolean;
+
+  readonly counterId?: string;
+  readonly counterObjectId?: string;
+  readonly counterName?: string;
+
+  readonly currentNumber?: string | number;
+  readonly waitingCount?: number;
+  readonly priorityLevel?: number;
+
   readonly mockUserId?: string;
   readonly userId?: string;
+
+  /**
+   * Số điện thoại chỉ được lưu trong React session.
+   * Backend hiện chưa nhận field này trong POST /zaloapp/ticket.
+   */
+  readonly submittedPhoneNumber?: string;
+
+  /**
+   * Các phiếu đang chờ trước phiếu hiện tại.
+   * DTO này không chứa customerName, customerDob hoặc description.
+   */
+  readonly previousWaitingTickets: readonly QmsPreviousWaitingTicketDto[];
+}
+
+export interface QmsQueueTicketDto {
+  readonly ticketId: string;
+  readonly ticketNumber: string;
+  readonly serviceName: string;
 }
 
 export interface QmsCounterDto {
@@ -59,29 +188,11 @@ export interface QmsCounterDto {
   readonly updatedAt: string;
 }
 
-export interface QmsQueueTicketDto {
-  readonly ticketId: string;
-  readonly ticketNumber: string;
-  readonly serviceName: string;
-}
-
 export interface QmsQueueStatusDto {
   readonly locationId: string;
   readonly locationName: string;
   readonly updatedAt: string;
   readonly counters: readonly QmsCounterDto[];
-}
-
-export type QmsDocumentType = 'LINK' | 'PDF' | 'TEXT';
-
-export interface QmsLocationDocumentDto {
-  readonly documentId: string;
-  readonly title: string;
-  readonly description: string | null;
-  readonly documentType: QmsDocumentType;
-  readonly url: string | null;
-  readonly content: string | null;
-  readonly updatedAt: string;
 }
 
 export type QmsNotificationReason = 'NEAR_TURN_QUEUE' | 'NEAR_TURN_TIME' | 'CALLED';
@@ -101,46 +212,29 @@ export interface QmsNotificationDto {
   readonly createdAt: string;
 }
 
-export type QmsLocation = QmsLocationDto;
-export type QmsArea = QmsAreaDto;
-export type QmsService = QmsServiceDto;
-export type QmsTicket = QmsTicketDto;
-export type QmsCounter = QmsCounterDto;
-export type QmsQueueStatus = QmsQueueStatusDto;
-export type QmsLocationDocument = QmsLocationDocumentDto;
-export type QmsNotification = QmsNotificationDto;
-
-export interface QmsBookingHistoryResponseDto {
-  readonly currentBooking: QmsTicketDto | null;
-  readonly history: readonly QmsTicketDto[];
-}
-
-export interface QmsCreateBookingRequest {
-  readonly locationId: string;
-  readonly areaId: string;
-  readonly serviceId: string;
-  readonly fullName: string;
-  readonly bookingDate: string;
-  readonly bookingTime: string;
-}
-
-export interface QmsBookingApiClient {
+export interface QmsMasterDataApiClient {
   getLocations(signal?: AbortSignal): Promise<readonly QmsLocationDto[]>;
+  getLocation(locationId: string, signal?: AbortSignal): Promise<QmsLocationDto>;
   getAreas(locationId: string, signal?: AbortSignal): Promise<readonly QmsAreaDto[]>;
   getServices(locationId: string, areaIdOrSignal?: string | AbortSignal, signal?: AbortSignal): Promise<readonly QmsServiceDto[]>;
-  createBooking(request: QmsCreateBookingRequest, signal?: AbortSignal): Promise<QmsTicketDto>;
-  createTicket(
-    request: Pick<QmsCreateBookingRequest, 'locationId' | 'serviceId'> &
-      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate' | 'bookingTime'>>,
-    signal?: AbortSignal,
-  ): Promise<QmsTicketDto>;
+  getService(locationId: string, serviceId: string, signal?: AbortSignal): Promise<QmsServiceDto>;
+  getContents(locationId?: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]>;
+  getContent(contentId: string, signal?: AbortSignal): Promise<QmsLocationDocumentDto>;
+  getProcedures(locationId: string, signal?: AbortSignal): Promise<readonly QmsProcedureDto[]>;
+  getWorkingTimes(locationId?: string, signal?: AbortSignal): Promise<readonly QmsWorkingTimeDto[]>;
+  getServiceCounters(locationId?: string, signal?: AbortSignal): Promise<readonly QmsServiceCounterDto[]>;
+  getDevices(locationId?: string, signal?: AbortSignal): Promise<readonly QmsDeviceDto[]>;
+}
+
+export interface QmsApiClient extends QmsMasterDataApiClient {
+  createBooking(request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string }, signal?: AbortSignal): Promise<QmsTicketDto>;
+  getBookingStatus(request: { readonly locationId: string; readonly ticketId: string }, signal?: AbortSignal): Promise<QmsTicketDto>;
   getCurrentBooking(locationId: string, signal?: AbortSignal): Promise<QmsTicketDto | null>;
   listBookingHistory(locationId: string, signal?: AbortSignal): Promise<readonly QmsTicketDto[]>;
   listTickets(request?: { readonly locationId?: string; readonly status?: QmsTicketStatus }, signal?: AbortSignal): Promise<readonly QmsTicketDto[]>;
   getTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto>;
   cancelTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto>;
   getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto>;
-  getLocationDocuments(locationId: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]>;
   getNotifications(signal?: AbortSignal): Promise<readonly QmsNotificationDto[]>;
   callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }>;
   resetDevelopmentData(signal?: AbortSignal): Promise<{ readonly reset: true }>;
@@ -148,12 +242,7 @@ export interface QmsBookingApiClient {
 
 export class QmsApiError extends Error {
   constructor(
-    readonly kind:
-      | 'CONFIGURATION_ERROR'
-      | 'REQUEST_ABORTED'
-      | 'NETWORK_ERROR'
-      | 'HTTP_ERROR'
-      | 'INVALID_RESPONSE',
+    readonly kind: 'CONFIGURATION_ERROR' | 'REQUEST_ABORTED' | 'NETWORK_ERROR' | 'HTTP_ERROR' | 'INVALID_RESPONSE',
     message: string,
     readonly status?: number,
     readonly serverCode?: string,
@@ -163,542 +252,953 @@ export class QmsApiError extends Error {
   }
 }
 
-interface QmsApiOptions {
-  readonly baseUrl: string;
-  readonly timeoutMs?: number;
-  readonly fetchImplementation?: typeof fetch;
-}
-
 interface RequestOptions {
   readonly method?: 'GET' | 'POST';
-  readonly body?: unknown;
   readonly signal?: AbortSignal | undefined;
-  readonly query?: Readonly<Record<string, string | undefined>>;
-  readonly headers?: Readonly<Record<string, string>>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  readonly query?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly body?: unknown;
 }
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-function isAbortSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
+function trimText(value: string): string {
+  return value.trim();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
 }
 
-function isErrorEnvelope(value: unknown): value is { readonly error: { readonly code: string; readonly message: string } } {
-  return isRecord(value) && isRecord(value.error) && hasText(value.error.code) && hasText(value.error.message);
-}
-
-function isWrappedSuccess(value: unknown): value is { readonly data: unknown } {
-  return isRecord(value) && 'data' in value;
-}
-
-function unwrapBody<T>(body: unknown, parseData: (value: unknown) => T): T {
-  if (isErrorEnvelope(body)) {
-    throw new QmsApiError('HTTP_ERROR', body.error.message, undefined, body.error.code);
+function extractItems(value: unknown): readonly unknown[] {
+  if (isRecord(value) && Array.isArray(value.items)) {
+    return value.items;
   }
-  if (isWrappedSuccess(body)) {
-    return parseData(body.data);
-  }
-  return parseData(body);
+  throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu danh mục không hợp lệ.');
 }
 
-function parseLocation(value: unknown): QmsLocationDto {
-  if (!isRecord(value) || !hasText(value.locationId) || !hasText(value.locationName) || !hasText(value.address)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu địa điểm không hợp lệ.');
-  }
-  return { locationId: value.locationId, locationName: value.locationName, address: value.address };
-}
-
-function parseArea(value: unknown): QmsAreaDto {
-  if (!isRecord(value) || !hasText(value.areaId) || !hasText(value.areaName) || !hasText(value.locationId)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu lĩnh vực không hợp lệ.');
-  }
-  return { areaId: value.areaId, areaName: value.areaName, locationId: value.locationId };
-}
-
-function parseService(value: unknown): QmsServiceDto {
-  if (
-    !isRecord(value) ||
-    !hasText(value.serviceId) ||
-    !hasText(value.serviceName) ||
-    !hasText(value.serviceCode) ||
-    !hasText(value.areaId) ||
-    !hasText(value.locationId) ||
-    (value.description !== null && !hasText(value.description)) ||
-    typeof value.bookingEnabled !== 'boolean'
-  ) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu dịch vụ không hợp lệ.');
-  }
-  return {
-    serviceId: value.serviceId,
-    serviceName: value.serviceName,
-    serviceCode: value.serviceCode,
-    areaId: value.areaId,
-    locationId: value.locationId,
-    description: value.description ?? null,
-    bookingEnabled: value.bookingEnabled,
-  };
-}
-
-function parseTicketStatus(value: unknown): QmsTicketStatus {
-  if (value === 'WAITING' || value === 'CALLED' || value === 'SERVING' || value === 'COMPLETED' || value === 'CANCELLED' || value === 'EXPIRED') {
+function normalizeList(value: unknown): readonly unknown[] {
+  if (Array.isArray(value)) {
     return value;
   }
-  throw new QmsApiError('INVALID_RESPONSE', 'Trạng thái phiếu không hợp lệ.');
+  if (isRecord(value) && Array.isArray(value.items)) {
+    return value.items;
+  }
+  throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu danh mục không hợp lệ.');
 }
 
-function parseTicket(value: unknown): QmsTicketDto {
-  if (
-    !isRecord(value) ||
-    !hasText(value.ticketId) ||
-    !hasText(value.ticketNumber) ||
-    !hasText(value.locationId) ||
-    !hasText(value.locationName) ||
-    !hasText(value.areaId) ||
-    !hasText(value.areaName) ||
-    !hasText(value.serviceId) ||
-    !hasText(value.serviceName) ||
-    !hasText(value.fullName) ||
-    !hasText(value.bookingDate) ||
-    !hasText(value.bookingTime) ||
-    !hasText(value.createdAt) ||
-    !hasText(value.updatedAt) ||
-    !hasText(value.checkInExpiresAt) ||
-    !hasText(value.qrPayload) ||
-    typeof value.canCancel !== 'boolean'
-  ) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu booking không hợp lệ.');
-  }
-  return {
-    ticketId: value.ticketId,
-    ticketNumber: value.ticketNumber,
-    locationId: value.locationId,
-    locationName: value.locationName,
-    areaId: value.areaId,
-    areaName: value.areaName,
-    serviceId: value.serviceId,
-    serviceName: value.serviceName,
-    fullName: value.fullName,
-    bookingDate: value.bookingDate,
-    bookingTime: value.bookingTime,
-    status: parseTicketStatus(value.status),
-    createdAt: value.createdAt,
-    updatedAt: value.updatedAt,
-    checkInExpiresAt: value.checkInExpiresAt,
-    qrPayload: value.qrPayload,
-    canCancel: value.canCancel,
-    ...(hasText(value.mockUserId) ? { mockUserId: value.mockUserId } : {}),
-    ...(hasText(value.userId) ? { userId: value.userId } : {}),
-  };
+function isDeletedRecord(value: unknown): boolean {
+  return isRecord(value) && value.deleted === true;
 }
 
-function parseQueueTicket(value: unknown): QmsQueueTicketDto {
-  if (!isRecord(value) || !hasText(value.ticketId) || !hasText(value.ticketNumber) || !hasText(value.serviceName)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu số thứ tự không hợp lệ.');
+function isActiveServiceRecord(value: unknown): boolean {
+  if (!isRecord(value) || !('status' in value)) {
+    return true;
   }
-  return { ticketId: value.ticketId, ticketNumber: value.ticketNumber, serviceName: value.serviceName };
+  return value.status === 1 || value.status === '1' || value.status === true || value.status === 'ACTIVE';
 }
 
-function parseCounter(value: unknown): QmsCounterDto {
-  if (
-    !isRecord(value) ||
-    !hasText(value.counterId) ||
-    !hasText(value.counterName) ||
-    !hasText(value.serviceId) ||
-    !hasText(value.serviceName) ||
-    (value.status !== 'OPEN' && value.status !== 'CLOSED') ||
-    (value.currentTicket !== null && !isRecord(value.currentTicket)) ||
-    (value.nextTicket !== null && !isRecord(value.nextTicket)) ||
-    typeof value.waitingCount !== 'number' ||
-    value.waitingCount < 0 ||
-    !Array.isArray(value.waitingTickets) ||
-    !hasText(value.updatedAt)
-  ) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu quầy không hợp lệ.');
+function isActiveRecord(value: unknown): boolean {
+  if (!isRecord(value) || !('status' in value)) {
+    return true;
   }
-  return {
-    counterId: value.counterId,
-    counterName: value.counterName,
-    serviceId: value.serviceId,
-    serviceName: value.serviceName,
-    status: value.status,
-    currentTicket: value.currentTicket === null ? null : parseQueueTicket(value.currentTicket),
-    nextTicket: value.nextTicket === null ? null : parseQueueTicket(value.nextTicket),
-    waitingCount: value.waitingCount,
-    waitingTickets: value.waitingTickets.map(parseQueueTicket),
-    updatedAt: value.updatedAt,
-  };
+  return value.status === 1 || value.status === '1' || value.status === true || value.status === 'ACTIVE';
 }
 
-function parseQueueStatus(value: unknown): QmsQueueStatusDto {
-  if (
-    !isRecord(value) ||
-    !hasText(value.locationId) ||
-    !hasText(value.locationName) ||
-    !hasText(value.updatedAt) ||
-    !Array.isArray(value.counters)
-  ) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu tình hình số thứ tự không hợp lệ.');
-  }
-  return {
-    locationId: value.locationId,
-    locationName: value.locationName,
-    updatedAt: value.updatedAt,
-    counters: value.counters.map((counter) => parseCounter(counter)),
-  };
+function getRelationRecord(value: Record<string, unknown>, key: string): Record<string, unknown> | null {
+  const relation = value[key];
+  return isRecord(relation) ? relation : null;
 }
 
-function parseDocumentType(value: unknown): QmsDocumentType {
-  if (value === 'LINK' || value === 'PDF' || value === 'TEXT') {
-    return value;
-  }
-  throw new QmsApiError('INVALID_RESPONSE', 'Loại tài liệu không hợp lệ.');
-}
-
-function parseLocationDocument(value: unknown): QmsLocationDocumentDto {
-  if (!isRecord(value) || !hasText(value.documentId) || !hasText(value.title) || !hasText(value.updatedAt)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu tài liệu không hợp lệ.');
-  }
-  const documentType = parseDocumentType(value.documentType);
-  const description = value.description === null || value.description === undefined ? null : hasText(value.description) ? value.description : null;
-  const url = value.url === null || value.url === undefined ? null : hasText(value.url) ? value.url : null;
-  const content = value.content === null || value.content === undefined ? null : hasText(value.content) ? value.content : null;
-  if ((documentType === 'LINK' || documentType === 'PDF') && !hasText(url)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Tài liệu dạng link/PDF phải có url.');
-  }
-  if (documentType === 'TEXT' && !hasText(content)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Tài liệu dạng text phải có nội dung.');
-  }
-  return {
-    documentId: value.documentId,
-    title: value.title,
-    description,
-    documentType,
-    url,
-    content,
-    updatedAt: value.updatedAt,
-  };
-}
-
-function parseLocations(value: unknown): readonly QmsLocationDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách địa điểm không hợp lệ.');
-  }
-  return value.map((item) => parseLocation(item));
-}
-
-function parseAreas(value: unknown): readonly QmsAreaDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách lĩnh vực không hợp lệ.');
-  }
-  return value.map((item) => parseArea(item));
-}
-
-function parseServices(value: unknown): readonly QmsServiceDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách dịch vụ không hợp lệ.');
-  }
-  return value.map((item) => parseService(item));
-}
-
-function parseLocationDocuments(value: unknown): readonly QmsLocationDocumentDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách tài liệu không hợp lệ.');
-  }
-  return value.map((item) => parseLocationDocument(item));
-}
-
-function parseNotificationReason(value: unknown): QmsNotificationReason {
-  if (value === 'NEAR_TURN_QUEUE' || value === 'NEAR_TURN_TIME' || value === 'CALLED') {
-    return value;
-  }
-  throw new QmsApiError('INVALID_RESPONSE', 'Lý do thông báo không hợp lệ.');
-}
-
-function parseNotificationStatus(value: unknown): QmsNotificationStatus {
-  if (value === 'SENT') {
-    return value;
-  }
-  throw new QmsApiError('INVALID_RESPONSE', 'Trạng thái thông báo không hợp lệ.');
-}
-
-function parseNotification(value: unknown): QmsNotificationDto {
-  if (
-    !isRecord(value) ||
-    !hasText(value.notificationId) ||
-    !hasText(value.ticketId) ||
-    !hasText(value.ticketNumber) ||
-    !hasText(value.locationId) ||
-    !hasText(value.locationName) ||
-    !hasText(value.recipientUserId) ||
-    !hasText(value.message) ||
-    !hasText(value.createdAt)
-  ) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu thông báo không hợp lệ.');
-  }
-  return {
-    notificationId: value.notificationId,
-    ticketId: value.ticketId,
-    ticketNumber: value.ticketNumber,
-    locationId: value.locationId,
-    locationName: value.locationName,
-    recipientUserId: value.recipientUserId,
-    ...(typeof value.aheadCount === 'number' ? { aheadCount: value.aheadCount } : {}),
-    message: value.message,
-    reason: parseNotificationReason(value.reason),
-    status: parseNotificationStatus(value.status),
-    createdAt: value.createdAt,
-  };
-}
-
-function parseNotifications(value: unknown): readonly QmsNotificationDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách thông báo không hợp lệ.');
-  }
-  return value.map((item) => parseNotification(item));
-}
-
-function parseTickets(value: unknown): readonly QmsTicketDto[] {
-  if (!Array.isArray(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Danh sách booking không hợp lệ.');
-  }
-  return value.map((item) => parseTicket(item));
-}
-
-function parseResponseObject(value: unknown): Record<string, unknown> {
+function getOrganizationId(value: unknown): string | undefined {
   if (!isRecord(value)) {
-    throw new QmsApiError('INVALID_RESPONSE', 'Phản hồi từ máy chủ thử nghiệm không hợp lệ.');
+    return undefined;
+  }
+  return readRelationText(value, ['organizationId', 'organization'], 'organization', ['_id', 'id', 'organizationId', 'idOrg']);
+}
+
+function matchesOrganization(value: unknown, organizationId: string | undefined): boolean {
+  if (!hasText(organizationId)) {
+    return true;
+  }
+  return getOrganizationId(value) === organizationId.trim();
+}
+
+function hasActiveNestedService(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return true;
+  }
+  const service = getRelationRecord(value, 'service');
+  return service === null ? true : isActiveServiceRecord(service);
+}
+
+function isAbsoluteHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function resolveBackendAssetUrl(value: string | undefined): string | null {
+  if (!hasText(value)) {
+    return null;
+  }
+  if (isAbsoluteHttpUrl(value)) {
+    return value;
+  }
+  if (value.startsWith('/')) {
+    return joinUrl(getQmsApiBaseUrl(), value);
+  }
+  return null;
+}
+
+function dedupeServices(services: readonly QmsServiceDto[]): readonly QmsServiceDto[] {
+  const seen = new Set<string>();
+  const result: QmsServiceDto[] = [];
+  for (const service of services) {
+    const key = `${service.serviceCode.trim() || service.serviceId.trim()}::${service.serviceName.trim()}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(service);
+  }
+  return result;
+}
+
+async function readJsonResponse(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (text.trim().length === 0) {
+    return null;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new QmsApiError('INVALID_RESPONSE', 'BFF trả về JSON không hợp lệ.', response.status);
+  }
+}
+
+function parseEnvelope(value: unknown): unknown {
+  if (!isRecord(value)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'BFF trả về dữ liệu không hợp lệ.');
+  }
+  if (typeof value.ok === 'boolean') {
+    if (value.ok === true) {
+      return value.data;
+    }
+    const error = isRecord(value.error) ? value.error : {};
+    const code = hasText(error.code) ? error.code : 'BFF_ERROR';
+    const message = hasText(error.message) ? error.message : 'Không tải được dữ liệu.';
+    const kind = code === 'BACKEND_NOT_SUPPORTED' || code === 'BACKEND_FORBIDDEN' ? 'CONFIGURATION_ERROR' : 'HTTP_ERROR';
+    throw new QmsApiError(kind, message, undefined, code);
+  }
+  if ('data' in value) {
+    return value.data;
+  }
+  throw new QmsApiError('INVALID_RESPONSE', 'BFF trả về envelope thiếu data.');
+}
+
+function requireRecord(value: unknown, message: string): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new QmsApiError('INVALID_RESPONSE', message);
   }
   return value;
 }
 
-export class HttpQmsApiClient implements QmsBookingApiClient {
-  private readonly baseUrl: string;
-  private readonly timeoutMs: number;
-  private readonly fetchImplementation: typeof fetch;
-
-  constructor(options: QmsApiOptions) {
-    this.baseUrl = options.baseUrl.trim();
-    this.timeoutMs = options.timeoutMs ?? 8_000;
-    this.fetchImplementation = options.fetchImplementation ?? globalThis.fetch.bind(globalThis);
-    if (this.baseUrl.length === 0 || this.timeoutMs <= 0) {
-      throw new QmsApiError('CONFIGURATION_ERROR', 'Cấu hình API thử nghiệm không hợp lệ.');
+function readText(value: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const candidate = value[key];
+    if (hasText(candidate)) {
+      return trimText(candidate);
     }
   }
+  return undefined;
+}
 
-  getLocations(signal?: AbortSignal): Promise<readonly QmsLocationDto[]> {
-    return this.request('api/zalo/locations', parseLocations, { signal });
+function readRelationText(value: Record<string, unknown>, scalarKeys: readonly string[], relationKey: string, relationKeys: readonly string[]): string | undefined {
+  const scalar = readText(value, scalarKeys);
+  if (scalar !== undefined) {
+    return scalar;
+  }
+  const relation = value[relationKey];
+  if (isRecord(relation)) {
+    return readText(relation, relationKeys);
+  }
+  return hasText(relation) ? trimText(relation) : undefined;
+}
+
+function parseLocation(value: unknown): QmsLocationDto {
+  const item = requireRecord(value, 'Dữ liệu đơn vị không hợp lệ.');
+  const organizationId = readText(item, ['organizationId', '_id', 'id']);
+  const organizationCode = readText(item, ['organizationCode', 'idOrg', 'locationId']);
+  const locationId = organizationCode ?? organizationId;
+  const locationName = readText(item, ['locationName', 'name', 'title']);
+  if (!hasText(locationId) || !hasText(locationName)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu đơn vị không hợp lệ.');
+  }
+  return {
+    locationId,
+    ...(organizationId === undefined ? {} : { organizationId }),
+    ...(organizationCode === undefined ? {} : { organizationCode }),
+    locationName,
+    address: readText(item, ['address', 'organizationAddress', 'locationAddress', 'fullAddress']) ?? '',
+    logoUrl: readText(item, ['logoUrl', 'logo', 'imageUrl']) ?? null,
+    hotline: readText(item, ['hotline', 'phone', 'telephone']) ?? null,
+    email: readText(item, ['email']) ?? null,
+    website: readText(item, ['website', 'url']) ?? null,
+  };
+}
+
+function parseService(value: unknown): QmsServiceDto {
+  const item = requireRecord(value, 'Dữ liệu dịch vụ không hợp lệ.');
+  const backendServiceId = readText(item, ['_id', 'id', 'serviceId']);
+  const serviceCode = readText(item, ['idService', 'serviceCode', 'code', 'serviceNo']);
+  const serviceId = backendServiceId;
+  const serviceName = readText(item, ['serviceName', 'name', 'title']);
+  if (!hasText(serviceId) || !hasText(serviceName)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu dịch vụ không hợp lệ.');
+  }
+  return {
+    serviceId,
+    ...(backendServiceId === undefined ? {} : { backendServiceId }),
+    serviceName,
+    serviceCode: serviceCode ?? serviceId,
+    areaId: readText(item, ['areaId', 'serviceGroupId', 'serviceTypeId', 'categoryId']) ?? '',
+    areaName: readText(item, ['areaName', 'serviceGroupName', 'serviceTypeName', 'categoryName']) ?? null,
+    locationId: readRelationText(item, ['locationId', 'organizationId', 'idOrg'], 'organization', ['idOrg', 'organizationId', 'locationId', '_id', 'id']) ?? '',
+    description: readText(item, ['description', 'summary', 'note']) ?? null,
+    bookingEnabled: typeof item.bookingEnabled === 'boolean' ? item.bookingEnabled : true,
+  };
+}
+
+function parseDocument(value: unknown): QmsLocationDocumentDto {
+  const item = requireRecord(value, 'Dữ liệu tài liệu không hợp lệ.');
+  const documentId = readText(item, ['documentId', 'contentId', 'idContent', '_id', 'id']);
+  const documentCode = readText(item, ['contentCode', 'idContent', 'code']);
+  const title = readText(item, ['title', 'name', 'contentName']);
+  if (!hasText(documentId) || !hasText(title)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu tài liệu không hợp lệ.');
+  }
+  const mediaContent = readText(item, ['mediaContent', 'url']);
+  const organization = getRelationRecord(item, 'organization');
+  const resolvedUrl = resolveBackendAssetUrl(mediaContent) ?? resolveBackendAssetUrl(readText(item, ['url']) ?? '');
+  const type = item.documentType === 'LINK' || item.documentType === 'PDF' || item.documentType === 'TEXT' ? item.documentType : 'TEXT';
+  return {
+    documentId,
+    ...(documentCode === undefined ? {} : { documentCode }),
+    title,
+    description: readText(item, ['description', 'summary', 'note']) ?? null,
+    documentType: type,
+    url: resolvedUrl,
+    content: hasText(item.content) ? trimText(item.content) : null,
+    mediaContent: mediaContent ?? null,
+    updatedAt: hasText(item.updatedAt) ? trimText(item.updatedAt) : '',
+    ...(organization === null ? {} : {
+      organizationId: readText(organization, ['_id', 'id', 'organizationId']) ?? '',
+      organizationCode: readText(organization, ['idOrg', 'organizationCode']) ?? '',
+      organizationName: readText(organization, ['name', 'organizationName']) ?? '',
+    }),
+  };
+}
+
+function parseProcedure(value: unknown): QmsProcedureDto {
+  const item = requireRecord(value, 'Dữ liệu thủ tục không hợp lệ.');
+  const procedureId = readText(item, ['procedureId', 'idProcedure', '_id', 'id']);
+  const procedureName = readText(item, ['procedureName', 'name', 'title']);
+  if (!hasText(procedureId) || !hasText(procedureName)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu thủ tục không hợp lệ.');
+  }
+  const organization = getRelationRecord(item, 'organization');
+  return {
+    procedureId,
+    procedureName,
+    description: readText(item, ['description', 'summary', 'note']) ?? null,
+    locationId: readRelationText(item, ['locationId', 'organizationId', 'idOrg'], 'organization', ['_id', 'id', 'organizationId', 'idOrg', 'locationId']) ?? '',
+    ...(organization === null ? {} : {
+      organizationId: readText(organization, ['_id', 'id', 'organizationId']) ?? '',
+      organizationCode: readText(organization, ['idOrg', 'organizationCode']) ?? '',
+      organizationName: readText(organization, ['name', 'organizationName']) ?? '',
+    }),
+    status: item.status === 'ACTIVE' || item.status === 1 || item.status === '1' ? 'ACTIVE' : 'INACTIVE',
+    qrContent: hasText(item.qrContent) ? trimText(item.qrContent) : null,
+    updatedAt: hasText(item.updatedAt) ? trimText(item.updatedAt) : '',
+  };
+}
+
+function parseWorkingTime(value: unknown): QmsWorkingTimeDto {
+  const item = requireRecord(value, 'Dữ liệu giờ làm việc không hợp lệ.');
+  const workingTimeId = readText(item, ['workingTimeId', 'idWorkingTime', '_id', 'id']);
+  if (!hasText(workingTimeId)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu giờ làm việc không hợp lệ.');
+  }
+  return {
+    workingTimeId,
+    locationId: readRelationText(item, ['locationId', 'organizationId', 'idOrg'], 'organization', ['idOrg', 'organizationId', 'locationId', '_id', 'id']) ?? '',
+    locationName: hasText(item.locationName) ? trimText(item.locationName) : '',
+    dayOfWeek: hasText(item.dayOfWeek) ? trimText(item.dayOfWeek) : '',
+    openTime: hasText(item.openTime) ? trimText(item.openTime) : null,
+    closeTime: hasText(item.closeTime) ? trimText(item.closeTime) : null,
+    isClosed: typeof item.isClosed === 'boolean' ? item.isClosed : false,
+  };
+}
+
+function parseServiceCounter(value: unknown): QmsServiceCounterDto {
+  const item = requireRecord(value, 'Dữ liệu quầy không hợp lệ.');
+  const counterObjectId = readText(item, ['_id', 'id', 'counterObjectId']);
+  const counterId = readText(item, ['idCounter', 'counterId', 'serviceCounterId']);
+  const serviceCounterId = counterObjectId ?? counterId;
+  const counterName = readText(item, ['counterName', 'name', 'title']);
+  if (!hasText(serviceCounterId) || !hasText(counterName)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu quầy không hợp lệ.');
+  }
+  const organization = getRelationRecord(item, 'organization');
+  const service = getRelationRecord(item, 'service');
+  const serviceId = service === null ? readText(item, ['serviceId']) : readText(service, ['_id', 'id', 'serviceId']);
+  const serviceCode = service === null ? readText(item, ['idService', 'serviceCode']) : readText(service, ['idService', 'serviceCode', 'code']);
+  const startNumber = typeof item.startNumber === 'number' && Number.isFinite(item.startNumber) ? item.startNumber : null;
+  return {
+    serviceCounterId,
+    ...(counterObjectId === undefined ? {} : { counterObjectId }),
+    counterId: counterId ?? serviceCounterId,
+    counterName,
+    locationId: organization === null ? readText(item, ['locationId', 'organizationId']) ?? '' : readText(organization, ['_id', 'id', 'organizationId']) ?? '',
+    ...(organization === null ? {} : {
+      organizationId: readText(organization, ['_id', 'id', 'organizationId']) ?? '',
+      organizationCode: readText(organization, ['idOrg', 'organizationCode']) ?? '',
+    }),
+    locationName: organization === null ? hasText(item.locationName) ? trimText(item.locationName) : '' : readText(organization, ['name', 'organizationName']) ?? '',
+    serviceId: serviceId ?? null,
+    serviceCode: serviceCode ?? null,
+    serviceName: readRelationText(item, ['serviceName'], 'service', ['serviceName', 'name', 'title']) ?? null,
+    startNumber,
+    description: readText(item, ['description']) ?? null,
+    status: item.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+  };
+}
+
+function parseDevice(value: unknown): QmsDeviceDto {
+  const item = requireRecord(value, 'Dữ liệu thiết bị không hợp lệ.');
+  if (!hasText(item.deviceId) || !hasText(item.deviceName)) {
+    throw new QmsApiError('INVALID_RESPONSE', 'Dữ liệu thiết bị không hợp lệ.');
+  }
+  return {
+    deviceId: item.deviceId,
+    deviceName: item.deviceName,
+    locationId: hasText(item.locationId) ? item.locationId : null,
+    locationName: hasText(item.locationName) ? item.locationName : null,
+    status: hasText(item.status) ? item.status : null,
+  };
+}
+function parseTicketStatus(value: unknown): QmsTicketStatus {
+  if (value === 0 || value === '0') {
+    return 'WAITING';
   }
 
-  getAreas(locationId: string, signal?: AbortSignal): Promise<readonly QmsAreaDto[]> {
-    return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/areas`, parseAreas, { signal });
+  if (value === 1 || value === '1') {
+    return 'CALLING';
   }
 
-  getServices(
-    locationId: string,
-    areaIdOrSignal?: string | AbortSignal,
-    signal?: AbortSignal,
-  ): Promise<readonly QmsServiceDto[]> {
+  if (value === 2 || value === '2') {
+    return 'FINISHED';
+  }
+
+  if (value === 3 || value === '3') {
+    return 'CANCELLED';
+  }
+
+  if (!hasText(value)) {
+    return 'UNKNOWN';
+  }
+
+  const normalized = value.trim().toUpperCase();
+
+  if (normalized === 'WAITING') {
+    return 'WAITING';
+  }
+
+  if (
+    normalized === 'CALLING' ||
+    normalized === 'CALLED' ||
+    normalized === 'SERVING'
+  ) {
+    return 'CALLING';
+  }
+
+  if (
+    normalized === 'FINISHED' ||
+    normalized === 'COMPLETED'
+  ) {
+    return 'FINISHED';
+  }
+
+  if (
+    normalized === 'CANCELLED' ||
+    normalized === 'CANCELED' ||
+    normalized === 'EXPIRED'
+  ) {
+    return 'CANCELLED';
+  }
+
+  return 'UNKNOWN';
+}
+function parsePreviousWaitingTicket(
+  value: unknown,
+): QmsPreviousWaitingTicketDto | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const ticketId = readText(value, [
+    'ticketId',
+    'idTicket',
+    '_id',
+    'id',
+  ]);
+
+  const ticketNumber =
+    typeof value.ticketNumber === 'number' &&
+    Number.isFinite(value.ticketNumber)
+      ? String(value.ticketNumber)
+      : readText(value, ['ticketNumber']);
+
+  if (!hasText(ticketId) || !hasText(ticketNumber)) {
+    return null;
+  }
+
+  const counter = isRecord(value.serviceCounter)
+    ? value.serviceCounter
+    : isRecord(value.counter)
+      ? value.counter
+      : null;
+
+  const counterObjectId =
+    counter === null
+      ? undefined
+      : readText(counter, ['_id', 'id', 'counterObjectId']);
+
+  const counterId =
+    counter === null
+      ? readText(value, [
+          'counterId',
+          'serviceCounterId',
+        ])
+      : readText(counter, [
+          'idCounter',
+          'counterId',
+          'serviceCounterId',
+        ]);
+
+  const counterName =
+    counter === null
+      ? readText(value, ['counterName'])
+      : readText(counter, ['name', 'counterName']);
+
+  const priorityLevel =
+    typeof value.priorityLevel === 'number' &&
+    Number.isFinite(value.priorityLevel)
+      ? value.priorityLevel
+      : undefined;
+
+  const createdAt = hasText(value.createdAt)
+    ? value.createdAt.trim()
+    : undefined;
+
+  return {
+    ticketId,
+    ticketNumber,
+    status: parseTicketStatus(value.status),
+
+    ...(counterObjectId === undefined
+      ? {}
+      : { counterObjectId }),
+
+    ...(counterId === undefined
+      ? {}
+      : { counterId }),
+
+    ...(counterName === undefined
+      ? {}
+      : { counterName }),
+
+    ...(priorityLevel === undefined
+      ? {}
+      : { priorityLevel }),
+
+    ...(createdAt === undefined
+      ? {}
+      : { createdAt }),
+  };
+}
+
+function parseTicket(value: unknown): QmsTicketDto {
+  const item = requireRecord(
+    value,
+    'Dữ liệu phiếu không hợp lệ.',
+  );
+
+  const ticketId = readText(item, [
+    'ticketId',
+    'idTicket',
+    '_id',
+    'id',
+  ]);
+
+  if (!hasText(ticketId)) {
+    throw new QmsApiError(
+      'INVALID_RESPONSE',
+      'Dữ liệu phiếu không hợp lệ.',
+    );
+  }
+
+  const ticketNumber =
+    typeof item.ticketNumber === 'number' &&
+    Number.isFinite(item.ticketNumber)
+      ? String(item.ticketNumber)
+      : hasText(item.ticketNumber)
+        ? trimText(item.ticketNumber)
+        : '';
+
+  const currentNumber =
+    typeof item.currentNumber === 'number' ||
+    hasText(item.currentNumber)
+      ? item.currentNumber
+      : undefined;
+
+  const waitingCount =
+    typeof item.waitingCount === 'number' &&
+    Number.isFinite(item.waitingCount)
+      ? item.waitingCount
+      : undefined;
+
+  const counter = isRecord(item.serviceCounter)
+    ? item.serviceCounter
+    : isRecord(item.counter)
+      ? item.counter
+      : null;
+
+  const organization = isRecord(item.organization)
+    ? item.organization
+    : null;
+
+  const service = isRecord(item.service)
+    ? item.service
+    : null;
+
+  const counterObjectId =
+    counter === null
+      ? undefined
+      : readText(counter, [
+          '_id',
+          'id',
+          'counterObjectId',
+        ]);
+
+  const counterId = hasText(item.counterId)
+    ? trimText(item.counterId)
+    : counter === null
+      ? undefined
+      : readText(counter, [
+          'idCounter',
+          'counterId',
+          'serviceCounterId',
+        ]);
+
+  const counterName = hasText(item.counterName)
+    ? trimText(item.counterName)
+    : counter === null
+      ? undefined
+      : readText(counter, [
+          'name',
+          'counterName',
+        ]);
+
+  const priorityLevel =
+    typeof item.priorityLevel === 'number' &&
+    Number.isFinite(item.priorityLevel)
+      ? item.priorityLevel
+      : undefined;
+
+  const previousWaitingTickets = Array.isArray(
+    item.previousWaitingTickets,
+  )
+    ? item.previousWaitingTickets
+        .map(parsePreviousWaitingTicket)
+        .filter(
+          (
+            ticket,
+          ): ticket is QmsPreviousWaitingTicketDto =>
+            ticket !== null,
+        )
+        .sort((left, right) => {
+          const leftNumber = Number(left.ticketNumber);
+          const rightNumber = Number(right.ticketNumber);
+
+          if (
+            Number.isFinite(leftNumber) &&
+            Number.isFinite(rightNumber) &&
+            leftNumber !== rightNumber
+          ) {
+            return leftNumber - rightNumber;
+          }
+
+          if (
+            left.priorityLevel !== undefined ||
+            right.priorityLevel !== undefined
+          ) {
+            const priorityDelta =
+              (right.priorityLevel ?? 0) -
+              (left.priorityLevel ?? 0);
+
+            if (priorityDelta !== 0) {
+              return priorityDelta;
+            }
+          }
+
+          return left.ticketNumber.localeCompare(
+            right.ticketNumber,
+            'vi-VN',
+            {
+              numeric: true,
+              sensitivity: 'base',
+            },
+          );
+        })
+    : [];
+
+  return {
+    ticketId,
+    ticketNumber,
+
+    locationId: hasText(item.locationId)
+      ? trimText(item.locationId)
+      : organization === null
+        ? ''
+        : readText(organization, [
+            '_id',
+            'id',
+            'organizationId',
+          ]) ?? '',
+
+    locationName: hasText(item.locationName)
+      ? trimText(item.locationName)
+      : organization === null
+        ? ''
+        : readText(organization, [
+            'name',
+            'locationName',
+            'organizationName',
+          ]) ?? '',
+
+    areaId: hasText(item.areaId)
+      ? trimText(item.areaId)
+      : '',
+
+    areaName: hasText(item.areaName)
+      ? trimText(item.areaName)
+      : '',
+
+    serviceId: hasText(item.serviceId)
+      ? trimText(item.serviceId)
+      : service === null
+        ? ''
+        : readText(service, [
+            '_id',
+            'id',
+            'serviceId',
+          ]) ?? '',
+
+    serviceName: hasText(item.serviceName)
+      ? trimText(item.serviceName)
+      : service === null
+        ? ''
+        : readText(service, [
+            'name',
+            'serviceName',
+          ]) ?? '',
+
+    fullName: hasText(item.fullName)
+      ? trimText(item.fullName)
+      : hasText(item.customerName)
+        ? trimText(item.customerName)
+        : '',
+
+    bookingDate: hasText(item.bookingDate)
+      ? trimText(item.bookingDate)
+      : '',
+
+    bookingTime: hasText(item.bookingTime)
+      ? trimText(item.bookingTime)
+      : '',
+
+    status: parseTicketStatus(item.status),
+
+    createdAt: hasText(item.createdAt)
+      ? trimText(item.createdAt)
+      : '',
+
+    updatedAt: hasText(item.updatedAt)
+      ? trimText(item.updatedAt)
+      : '',
+
+    checkInExpiresAt: hasText(item.checkInExpiresAt)
+      ? trimText(item.checkInExpiresAt)
+      : '',
+
+    qrPayload: hasText(item.qrPayload)
+      ? trimText(item.qrPayload)
+      : '',
+
+    canCancel:
+      typeof item.canCancel === 'boolean'
+        ? item.canCancel
+        : false,
+
+    previousWaitingTickets,
+
+    ...(counterObjectId === undefined
+      ? {}
+      : { counterObjectId }),
+
+    ...(counterId === undefined
+      ? {}
+      : { counterId }),
+
+    ...(counterName === undefined
+      ? {}
+      : { counterName }),
+
+    ...(currentNumber === undefined
+      ? {}
+      : { currentNumber }),
+
+    ...(waitingCount === undefined
+      ? {}
+      : { waitingCount }),
+
+    ...(priorityLevel === undefined
+      ? {}
+      : { priorityLevel }),
+  };
+}
+
+function backendNotSupported(): never {
+  throw new QmsApiError('CONFIGURATION_ERROR', 'Chức năng đang được cập nhật.', 501, 'BACKEND_NOT_SUPPORTED');
+}
+
+void [parseWorkingTime, parseDevice];
+
+class BffQmsApiClient implements QmsApiClient {
+  private readonly timeoutMs = 10_000;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(private readonly baseUrl: string, fetchImplementation: typeof fetch = globalThis.fetch.bind(globalThis)) {
+    this.fetchImpl = fetchImplementation;
+  }
+
+  async getLocations(signal?: AbortSignal): Promise<readonly QmsLocationDto[]> {
+    return this.requestCollection('/zaloapp/organizations', parseLocation, signal);
+  }
+
+  async getLocation(locationId: string, signal?: AbortSignal): Promise<QmsLocationDto> {
+    const locations = await this.getLocations(signal);
+    const location = locations.find((item) => item.locationId === locationId || item.organizationId === locationId || item.organizationCode === locationId);
+    if (location === undefined) {
+      throw new QmsApiError('HTTP_ERROR', 'Không tìm thấy đơn vị.', 404, 'LOCATION_NOT_FOUND');
+    }
+    return location;
+  }
+
+  async getAreas(locationId: string, signal?: AbortSignal): Promise<readonly QmsAreaDto[]> {
+    void locationId;
+    void signal;
+    return [];
+  }
+
+  async getServices(locationId: string, areaIdOrSignal?: string | AbortSignal, signal?: AbortSignal): Promise<readonly QmsServiceDto[]> {
     const areaId = typeof areaIdOrSignal === 'string' ? areaIdOrSignal : undefined;
     const requestSignal = typeof areaIdOrSignal === 'string' ? signal : areaIdOrSignal;
-    return this.request(
-      `api/zalo/locations/${encodeURIComponent(locationId)}/services`,
-      parseServices,
-      {
-        ...(requestSignal === undefined ? {} : { signal: requestSignal }),
-        ...(areaId === undefined ? {} : { query: { areaId } }),
-      },
-    );
+    const raw = normalizeList(await this.requestJson('/zaloapp/services', { signal: requestSignal, query: { organizationId: locationId, areaId } }));
+    return dedupeServices(raw.filter((item) => !isDeletedRecord(item) && isActiveServiceRecord(item)).map(parseService));
   }
 
-  createTicket(
-    request: Pick<QmsCreateBookingRequest, 'locationId' | 'serviceId'> &
-      Partial<Pick<QmsCreateBookingRequest, 'areaId' | 'fullName' | 'bookingDate' | 'bookingTime'>>,
-    signal?: AbortSignal,
-  ): Promise<QmsTicketDto> {
-    return this.createBooking(
-      {
-        locationId: request.locationId,
-        areaId: request.areaId ?? '',
-        serviceId: request.serviceId,
-        fullName: request.fullName ?? '',
-        bookingDate: request.bookingDate ?? '',
-        bookingTime: request.bookingTime ?? '',
-      },
-      signal,
-    );
-  }
-
-  createBooking(request: QmsCreateBookingRequest, signal?: AbortSignal): Promise<QmsTicketDto> {
-    return this.request('api/zalo/bookings', parseTicket, { method: 'POST', body: request, signal });
-  }
-
-  getCurrentBooking(locationId: string, signal?: AbortSignal): Promise<QmsTicketDto | null> {
-    return this.request(
-      `api/zalo/locations/${encodeURIComponent(locationId)}/bookings/current`,
-      (value) => {
-        if (value === null) {
-          return null;
-        }
-        return parseTicket(value);
-      },
-      { signal },
-    );
-  }
-
-  listBookingHistory(locationId: string, signal?: AbortSignal): Promise<readonly QmsTicketDto[]> {
-    return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/bookings/history`, parseTickets, {
-      signal,
-    });
-  }
-
-  listTickets(
-    request: { readonly locationId?: string; readonly status?: QmsTicketStatus } = {},
-    signal?: AbortSignal,
-  ): Promise<readonly QmsTicketDto[]> {
-    if (request.locationId === undefined) {
-      return this.request('api/zalo/bookings', parseTickets, {
-        ...(signal === undefined ? {} : { signal }),
-        ...(request.status === undefined ? {} : { query: { status: request.status } }),
-      });
+  async getService(locationId: string, serviceId: string, signal?: AbortSignal): Promise<QmsServiceDto> {
+    const services = await this.getServices(locationId, signal);
+    const service = services.find((item) => item.serviceId === serviceId);
+    if (service === undefined) {
+      throw new QmsApiError('HTTP_ERROR', 'Không tìm thấy dịch vụ.', 404, 'SERVICE_NOT_FOUND');
     }
-    return this.request(
-      `api/zalo/locations/${encodeURIComponent(request.locationId)}/bookings/history`,
-      parseTickets,
-      {
-        ...(signal === undefined ? {} : { signal }),
-        ...(request.status === undefined ? {} : { query: { status: request.status } }),
-      },
-    );
+    return service;
   }
 
-  getTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto> {
-    return this.request(`api/zalo/bookings/${encodeURIComponent(ticketId)}`, parseTicket, { signal });
+  async getContents(locationId?: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]> {
+    return this.requestPaginatedCollection('/contents', parseDocument, signal, undefined, locationId);
   }
 
-  cancelTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto> {
-    return this.request(`api/zalo/bookings/${encodeURIComponent(ticketId)}/cancel`, parseTicket, {
-      method: 'POST',
-      signal,
-    });
-  }
-
-  getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto> {
-    return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/queue-status`, parseQueueStatus, {
-      signal,
-    });
-  }
-
-  getLocationDocuments(locationId: string, signal?: AbortSignal): Promise<readonly QmsLocationDocumentDto[]> {
-    return this.request(`api/zalo/locations/${encodeURIComponent(locationId)}/documents`, parseLocationDocuments, {
-      signal,
-    });
-  }
-
-  getNotifications(signal?: AbortSignal): Promise<readonly QmsNotificationDto[]> {
-    return this.request('api/zalo/notifications', parseNotifications, { signal });
-  }
-
-  callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }> {
-    return this.request(
-      'api/zalo/dev/call-next',
-      (value) => {
-        const body = parseResponseObject(value);
-        if (!('ticket' in body)) {
-          throw new QmsApiError('INVALID_RESPONSE', 'Phản hồi gọi số không hợp lệ.');
-        }
-        return { ticket: body.ticket === null ? null : parseTicket(body.ticket) };
-      },
-      { method: 'POST', signal, ...(locationId === undefined ? {} : { body: { locationId } }) },
-    );
-  }
-
-  resetDevelopmentData(signal?: AbortSignal): Promise<{ readonly reset: true }> {
-    return this.request(
-      'api/zalo/dev/reset',
-      (value) => {
-        const body = parseResponseObject(value);
-        if (body.reset !== true) {
-          throw new QmsApiError('INVALID_RESPONSE', 'Phản hồi reset không hợp lệ.');
-        }
-        return { reset: true as const };
-      },
-      { method: 'POST', signal },
-    );
-  }
-
-  private async request<T>(path: string, parseData: (value: unknown) => T, options: RequestOptions = {}): Promise<T> {
-    if (isAbortSignalAborted(options.signal)) {
-      throw new QmsApiError('REQUEST_ABORTED', 'Yêu cầu đã bị hủy.');
+  async getContent(contentId: string, signal?: AbortSignal): Promise<QmsLocationDocumentDto> {
+    const contents = await this.getContents(undefined, signal);
+    const content = contents.find((item) => item.documentId === contentId);
+    if (content === undefined) {
+      throw new QmsApiError('HTTP_ERROR', 'Không tìm thấy tài liệu.', 404, 'CONTENT_NOT_FOUND');
     }
+    return content;
+  }
 
+  async getProcedures(locationId: string, signal?: AbortSignal): Promise<readonly QmsProcedureDto[]> {
+    return this.requestPaginatedCollection('/procedures', parseProcedure, signal, undefined, locationId);
+  }
+
+  async getWorkingTimes(locationId?: string, signal?: AbortSignal): Promise<readonly QmsWorkingTimeDto[]> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async getServiceCounters(locationId?: string, signal?: AbortSignal): Promise<readonly QmsServiceCounterDto[]> {
+    const collator = new Intl.Collator('vi-VN', { numeric: true, sensitivity: 'base' });
+    return [...await this.requestPaginatedCollection('/service-counters', parseServiceCounter, signal, undefined, locationId, hasActiveNestedService)]
+      .sort((left, right) => collator.compare(left.counterName, right.counterName) || left.serviceCounterId.localeCompare(right.serviceCounterId));
+  }
+
+  async getDevices(locationId?: string, signal?: AbortSignal): Promise<readonly QmsDeviceDto[]> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async createBooking(request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string }, signal?: AbortSignal): Promise<QmsTicketDto> {
+    const rawTicket = parseTicket(await this.requestJson('/zaloapp/ticket', { method: 'POST', body: { customerName: request.customerName, serviceId: request.serviceId, organizationId: request.locationId }, signal }));
+    console.debug('[QMS] TICKET CUSTOMER_NAME', {
+      submittedLength: request.customerName.trim().length,
+      returnedLength: rawTicket.fullName.trim().length,
+    });
+    return hasText(rawTicket.fullName) ? rawTicket : { ...rawTicket, fullName: request.customerName.trim() };
+  }
+
+  async getBookingStatus(request: { readonly locationId: string; readonly ticketId: string }, signal?: AbortSignal): Promise<QmsTicketDto> {
+    return parseTicket(await this.requestJson('/zaloapp/ticket-status', { method: 'POST', body: { ticketId: request.ticketId, organizationId: request.locationId }, signal }));
+  }
+
+  async getCurrentBooking(locationId: string, signal?: AbortSignal): Promise<QmsTicketDto | null> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async listBookingHistory(locationId: string, signal?: AbortSignal): Promise<readonly QmsTicketDto[]> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async listTickets(request: { readonly locationId?: string; readonly status?: QmsTicketStatus } = {}, signal?: AbortSignal): Promise<readonly QmsTicketDto[]> {
+    void request;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async getTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto> {
+    void ticketId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async cancelTicket(ticketId: string, signal?: AbortSignal): Promise<QmsTicketDto> {
+    void ticketId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async getQueueStatus(locationId: string, signal?: AbortSignal): Promise<QmsQueueStatusDto> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async getNotifications(signal?: AbortSignal): Promise<readonly QmsNotificationDto[]> {
+    void signal;
+    return backendNotSupported();
+  }
+
+  async callNext(locationId?: string, signal?: AbortSignal): Promise<{ readonly ticket: QmsTicketDto | null }> {
+    void locationId;
+    void signal;
+    return backendNotSupported();
+  }
+
+  async resetDevelopmentData(signal?: AbortSignal): Promise<{ readonly reset: true }> {
+    void signal;
+    return backendNotSupported();
+  }
+
+  private async requestCollection<T>(path: string, parser: (value: unknown) => T, signal?: AbortSignal, query?: Readonly<Record<string, string | undefined>>): Promise<readonly T[]> {
+    return normalizeList(await this.requestJson(path, { signal, query })).filter((item) => !isDeletedRecord(item)).map(parser);
+  }
+
+  private async requestPaginatedCollection<T>(
+    path: string,
+    parser: (value: unknown) => T,
+    signal?: AbortSignal,
+    query?: Readonly<Record<string, string | undefined>>,
+    organizationId?: string,
+    extraFilter: (value: unknown) => boolean = () => true,
+  ): Promise<readonly T[]> {
+    return extractItems(await this.requestJson(path, { signal, query }))
+      .filter((item) => !isDeletedRecord(item) && isActiveRecord(item) && matchesOrganization(item, organizationId) && extraFilter(item))
+      .map(parser);
+  }
+
+  private async requestJson(path: string, options: RequestOptions = {}): Promise<unknown> {
     const controller = new AbortController();
-    const onAbort = (): void => controller.abort();
-    let timedOut = false;
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, this.timeoutMs);
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-
+    const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+    const abort = (): void => controller.abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
     try {
       const url = new URL(joinUrl(this.baseUrl, path));
-      if (options.query !== undefined) {
-        for (const [key, value] of Object.entries(options.query)) {
-          if (value !== undefined && value.trim().length > 0) {
-            url.searchParams.set(key, value);
+      for (const [key, value] of Object.entries(options.query ?? {})) {
+        if (hasText(value)) {
+          url.searchParams.set(key, value);
+        }
+      }
+      console.debug('[QMS] REQUEST', options.method ?? 'GET', url.pathname + url.search, 'via BFF');
+      const init: RequestInit = {
+        method: options.method ?? 'GET',
+        headers: { Accept: 'application/json', ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        signal: controller.signal,
+      };
+      if (options.body !== undefined) {
+        init.body = JSON.stringify(options.body);
+      }
+      const response = await this.fetchImpl(url.toString(), init);
+      const parsed = await readJsonResponse(response);
+      if (!response.ok) {
+        try {
+          parseEnvelope(parsed);
+        } catch (error) {
+          if (error instanceof QmsApiError) {
+            throw new QmsApiError(error.kind, error.message, response.status, error.serverCode);
           }
         }
+        throw new QmsApiError('HTTP_ERROR', 'Không tải được dữ liệu.', response.status);
       }
-      const requestInit: RequestInit = {
-        method: options.method ?? 'GET',
-        signal: controller.signal,
-        headers: {
-          // Development/mock only. Real backend should replace this with the actual Zalo user identity.
-          'X-QMS-Mock-User-Id': getMockUserId(),
-          ...(options.headers ?? {}),
-        },
-        ...(options.body === undefined
-          ? {}
-          : {
-              body: JSON.stringify(options.body),
-              headers: {
-                'Content-Type': 'application/json',
-                'X-QMS-Mock-User-Id': getMockUserId(),
-                ...(options.headers ?? {}),
-              },
-            }),
-      };
-      const response = await this.fetchImplementation(url.toString(), requestInit);
-      const text = await response.text();
-      const parsed = text.trim().length === 0 ? null : (JSON.parse(text) as unknown);
-      if (!response.ok) {
-        if (isErrorEnvelope(parsed)) {
-          throw new QmsApiError('HTTP_ERROR', parsed.error.message, response.status, parsed.error.code);
-        }
-        throw new QmsApiError('HTTP_ERROR', `Máy chủ thử nghiệm trả về lỗi (${String(response.status)}).`, response.status);
-      }
-      return unwrapBody(parsed, parseData);
+      return parseEnvelope(parsed);
     } catch (error) {
       if (error instanceof QmsApiError) {
         throw error;
       }
-      if (timedOut || isAbortSignalAborted(options.signal) || controller.signal.aborted) {
+      if (controller.signal.aborted || options.signal?.aborted === true) {
         throw new QmsApiError('REQUEST_ABORTED', 'Yêu cầu đã bị hủy.');
       }
-      throw new QmsApiError('NETWORK_ERROR', 'Không kết nối được máy chủ thử nghiệm.');
+      throw new QmsApiError('NETWORK_ERROR', error instanceof Error ? error.message : 'Không tải được dữ liệu.');
     } finally {
       clearTimeout(timeoutId);
-      options.signal?.removeEventListener('abort', onAbort);
+      options.signal?.removeEventListener('abort', abort);
     }
   }
 }
@@ -707,6 +1207,6 @@ export function getQmsApiBaseUrl(): string {
   return import.meta.env.VITE_QMS_API_BASE_URL ?? 'http://127.0.0.1:3003';
 }
 
-export function createQmsApiClient(baseUrl = getQmsApiBaseUrl()): QmsBookingApiClient {
-  return new HttpQmsApiClient({ baseUrl });
+export function createQmsApiClient(baseUrl = getQmsApiBaseUrl(), fetchImplementation?: typeof fetch): QmsApiClient {
+  return new BffQmsApiClient(baseUrl, fetchImplementation);
 }

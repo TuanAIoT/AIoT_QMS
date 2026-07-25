@@ -1,0 +1,190 @@
+{
+  "info": {
+    "name": "QMS Zalo BFF - Official 4 API Flow",
+    "description": "Manual tests for the HTTPS-safe Zalo BFF. The BFF owns backend auth and forwards only the current official ZaloApp flow.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 BFF - Organizations",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{bffBaseUrl}}/zaloapp/organizations",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["zaloapp", "organizations"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF organizations returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const data = Array.isArray(json.data) ? json.data : [];",
+            "const preferred = data.find((org) => org.idOrg === pm.environment.get('organizationCode')) || data[0];",
+            "if (preferred) {",
+            "  pm.environment.set('organizationId', preferred._id || '');",
+            "  pm.environment.set('organizationCode', preferred.idOrg || '');",
+            "}"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "02 BFF - Services by Organization",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{bffBaseUrl}}/zaloapp/services?organizationId={{organizationId}}",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["zaloapp", "services"],
+          "query": [{ "key": "organizationId", "value": "{{organizationId}}" }]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF services returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const data = Array.isArray(json.data) ? json.data : [];",
+            "const active = data.find((service) => service.deleted !== true && (service.status === 1 || service.status === '1'));",
+            "const selected = active || data[0];",
+            "if (selected) {",
+            "  pm.environment.set('serviceMongoId', selected._id || '');",
+            "  pm.environment.set('serviceCode', (selected.idService || '').trim());",
+            "}"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "03 BFF - Create Ticket",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerName\": \"{{customerName}}\",\n  \"serviceId\": \"{{serviceMongoId}}\",\n  \"organizationId\": \"{{organizationId}}\"\n}"
+        },
+        "url": {
+          "raw": "{{bffBaseUrl}}/zaloapp/ticket",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["zaloapp", "ticket"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF create ticket returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "pm.environment.set('ticketId', json.data && json.data._id ? json.data._id : '');",
+            "pm.environment.set('ticketNumber', String((json.data && json.data.ticketNumber) || ''));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "04 BFF - Ticket Status",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticketId\": \"{{ticketId}}\",\n  \"organizationId\": \"{{organizationId}}\"\n}"
+        },
+        "url": {
+          "raw": "{{bffBaseUrl}}/zaloapp/ticket-status",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["zaloapp", "ticket-status"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF ticket status returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "pm.test('ticket status data has status', () => pm.expect(json.data).to.have.property('status'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "05 BFF - Service Counters",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{bffBaseUrl}}/service-counters",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["service-counters"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF service-counters returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('BFF service-counters data.items is array', () => pm.expect(items).to.be.an('array'));",
+            "pm.test('BFF service-counters hides staff/device', () => items.forEach((item) => { pm.expect(item).not.to.have.property('staff'); pm.expect(item).not.to.have.property('device'); }));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "06 BFF - Procedures",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{bffBaseUrl}}/procedures",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["procedures"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF procedures returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('BFF procedures data.items is array', () => pm.expect(items).to.be.an('array'));"
+          ]
+        }
+      }]
+    },
+    {
+      "name": "07 BFF - Contents",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{bffBaseUrl}}/contents",
+          "host": ["{{bffBaseUrl}}"],
+          "path": ["contents"]
+        }
+      },
+      "event": [{
+        "listen": "test",
+        "script": {
+          "type": "text/javascript",
+          "exec": [
+            "pm.test('BFF contents returns 200', () => pm.response.to.have.status(200));",
+            "const json = pm.response.json();",
+            "const items = json.data && Array.isArray(json.data.items) ? json.data.items : [];",
+            "pm.test('BFF contents data.items is array', () => pm.expect(items).to.be.an('array'));"
+          ]
+        }
+      }]
+    }
+  ]
+}

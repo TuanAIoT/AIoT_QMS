@@ -3,6 +3,8 @@ export {
   type MockZaloQmsServer,
   type MockZaloQmsServerOptions,
 } from './server.js';
+export { BackendClient, BackendClientError } from './backend-client.js';
+export { loadBackendConfig, type BackendConfig } from './backend-config.js';
 export type {
   ZaloQmsCounter,
   ZaloQmsCounterStatus,
