@@ -46,7 +46,7 @@ export interface MasterDataProvider {
 
 export interface QueueProvider {
   createBooking(
-    request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string },
+    request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string; readonly userId: string;},
     signal?: AbortSignal,
   ): Promise<QmsTicketDto>;
   getBookingStatus(request: { readonly locationId: string; readonly ticketId: string }, signal?: AbortSignal): Promise<QmsTicketDto>;
@@ -120,7 +120,7 @@ class BffQueueProvider implements QueueProvider {
   constructor(private readonly client: QmsApiClient) {}
 
   createBooking(
-    request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string },
+    request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string; readonly userId: string; },
     signal?: AbortSignal,
   ): Promise<QmsTicketDto> {
     return this.client.createBooking(request, signal);

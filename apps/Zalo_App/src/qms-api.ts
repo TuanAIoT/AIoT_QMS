@@ -227,7 +227,15 @@ export interface QmsMasterDataApiClient {
 }
 
 export interface QmsApiClient extends QmsMasterDataApiClient {
-  createBooking(request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string }, signal?: AbortSignal): Promise<QmsTicketDto>;
+  createBooking(
+  request: {
+    readonly locationId: string;
+    readonly serviceId: string;
+    readonly customerName: string;
+    readonly userId: string;
+  },
+  signal?: AbortSignal,
+): Promise<QmsTicketDto>;
   getBookingStatus(request: { readonly locationId: string; readonly ticketId: string }, signal?: AbortSignal): Promise<QmsTicketDto>;
   getCurrentBooking(locationId: string, signal?: AbortSignal): Promise<QmsTicketDto | null>;
   listBookingHistory(locationId: string, signal?: AbortSignal): Promise<readonly QmsTicketDto[]>;
@@ -1072,13 +1080,53 @@ class BffQmsApiClient implements QmsApiClient {
     return backendNotSupported();
   }
 
-  async createBooking(request: { readonly locationId: string; readonly serviceId: string; readonly customerName: string }, signal?: AbortSignal): Promise<QmsTicketDto> {
-    const rawTicket = parseTicket(await this.requestJson('/zaloapp/ticket', { method: 'POST', body: { customerName: request.customerName, serviceId: request.serviceId, organizationId: request.locationId }, signal }));
-    console.debug('[QMS] TICKET CUSTOMER_NAME', {
-      submittedLength: request.customerName.trim().length,
-      returnedLength: rawTicket.fullName.trim().length,
-    });
-    return hasText(rawTicket.fullName) ? rawTicket : { ...rawTicket, fullName: request.customerName.trim() };
+  async createBooking(
+    request: {
+      readonly locationId: string;
+      readonly serviceId: string;
+      readonly customerName: string;
+      readonly userId: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<QmsTicketDto> {
+    const rawTicket = parseTicket(
+      await this.requestJson(
+        '/zaloapp/ticket',
+        {
+          method: 'POST',
+          body: {
+            customerName:
+              request.customerName,
+            serviceId:
+              request.serviceId,
+            organizationId:
+              request.locationId,
+            // Tạm thời chưa gửi vì backend
+            // chưa hỗ trợ trường userId.
+            // userId: request.userId,
+          },
+          signal,
+        },
+      ),
+    );
+
+    console.debug(
+      '[QMS] TICKET CUSTOMER_NAME',
+      {
+        submittedLength:
+          request.customerName.trim().length,
+        returnedLength:
+          rawTicket.fullName.trim().length,
+      },
+    );
+
+    return hasText(rawTicket.fullName)
+      ? rawTicket
+      : {
+          ...rawTicket,
+          fullName:
+            request.customerName.trim(),
+        };
   }
 
   async getBookingStatus(request: { readonly locationId: string; readonly ticketId: string }, signal?: AbortSignal): Promise<QmsTicketDto> {

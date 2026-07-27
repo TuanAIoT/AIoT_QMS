@@ -1108,6 +1108,39 @@ select {
   display: grid;
   gap: 8px;
 }
+.document-card,
+.document-card-copy {
+  min-width: 0;
+}
+
+.document-image {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 16px;
+  object-fit: contain;
+}
+
+.document-video-frame {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #000000;
+}
+
+.document-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  border: 0;
+  object-fit: contain;
+  background: #000000;
+}
 
 .document-card-copy p,
 .document-card-copy span,
@@ -1335,8 +1368,46 @@ select {
       rgb(0 104 255 / 14%),
       transparent 42%
     ),
-    linear-gradient(145deg, #ffffff, #eef6ff);
-  box-shadow: 0 14px 30px rgb(0 104 255 / 14%);
+    linear-gradient(
+      145deg,
+      #ffffff,
+      #eef6ff
+    );
+  box-shadow:
+    0 14px 30px rgb(0 104 255 / 14%);
+}
+
+.queue-user-ticket-routing {
+  display: grid;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.queue-user-ticket-counter {
+  display: block;
+  margin: 0;
+  color: #102033;
+  font-size: 1.08rem;
+  font-weight: 900;
+  line-height: 1.3;
+}
+
+.queue-user-ticket-service {
+  display: block;
+  margin: 0;
+  color: #334155;
+  font-size: 1.02rem;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.queue-user-ticket-panel
+  .queue-user-ticket-waiting-note {
+  color: #475569;
+  font-size: 0.92rem;
+  font-weight: 750;
+  line-height: 1.4;
 }
 
 .queue-user-ticket-panel::before {
@@ -1655,18 +1726,82 @@ select {
     text-align: center;
   }
   .queue-ticket-number-list {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .queue-ticket-number {
+    min-height: 66px;
+    padding: 10px 8px;
+  }
+
+  .queue-user-ticket-panel strong {
+    font-size: 2.35rem;
+  }
+}
+.ticket-number-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.queue-ticket-number {
-  min-height: 66px;
-  padding: 10px 8px;
+.ticket-number-label {
+  color: #6b7a90;
+  font-size: 18px;
+  font-weight: 600;
 }
 
-.queue-user-ticket-panel strong {
-  font-size: 2.35rem;
+.ticket-number-value {
+  color: #0f223d;
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
+
+.ticket-number-hero {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  margin: 0 0 24px;
+  padding: 6px 0 22px;
+  gap: 10px;
+  text-align: center;
 }
+
+.ticket-number-hero-label {
+  display: block;
+  width: 100%;
+  margin: 0;
+  color: #6b7a90;
+  font-size: 1.3rem;
+  font-weight: 750;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.ticket-number-hero-value {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding-left: 0.08em;
+  color: #0b2b5a;
+  font-size: clamp(5.5rem, 24vw, 7.5rem);
+  font-weight: 950;
+  line-height: 0.92;
+  letter-spacing: 0.08em;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ticket-detail-card
+  .ticket-number-hero
+  + dl {
+  margin-top: 0;
+}
+
 .queue-ticket-number-list {
   display: grid;
   grid-template-columns:
@@ -1756,5 +1891,16 @@ select {
 
   .queue-ticket-number.is-current-user {
     transform: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .document-card {
+    padding: 16px;
+  }
+
+  .document-video-frame {
+    max-height: 240px;
+    border-radius: 14px;
   }
 }

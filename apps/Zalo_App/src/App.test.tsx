@@ -5,13 +5,17 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const zaloUserMock = vi.hoisted(() => ({
-  getZaloUserPrefill: vi.fn(async () => ({ displayName: '', phoneNumber: '', dateOfBirth: '' })),
-  requestZaloPhoneNumber: vi.fn(async () => ({ phoneNumber: '', requiresServerExchange: false })),
+  getZaloUserPrefill: vi.fn(
+    async () => ({
+      userId: 'zalo-user-123',
+      displayName: '',
+    }),
+  ),
 }));
 
 vi.mock('./zalo-user', () => ({
-  getZaloUserPrefill: zaloUserMock.getZaloUserPrefill,
-  requestZaloPhoneNumber: zaloUserMock.requestZaloPhoneNumber,
+  getZaloUserPrefill:
+    zaloUserMock.getZaloUserPrefill,
 }));
 
 import { APP_NAME, App } from './App';
@@ -202,15 +206,16 @@ async function openBookingMenu(): Promise<void> {
 
 describe('Zalo App BFF master-data integration', () => {
   beforeEach(() => {
-    zaloUserMock.getZaloUserPrefill.mockResolvedValue({ displayName: '', phoneNumber: '', dateOfBirth: '' });
-    zaloUserMock.requestZaloPhoneNumber.mockResolvedValue({ phoneNumber: '', requiresServerExchange: false });
+    zaloUserMock.getZaloUserPrefill.mockResolvedValue({
+    userId: 'zalo-user-123',
+    displayName: 'Tên Zalo',
+  });
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     zaloUserMock.getZaloUserPrefill.mockReset();
-    zaloUserMock.requestZaloPhoneNumber.mockReset();
     window.localStorage.clear();
   });
 
@@ -299,12 +304,23 @@ describe('Zalo App BFF master-data integration', () => {
     fireEvent.click(document.querySelector<HTMLButtonElement>('.primary-button')!);
 
     expect(await screen.findByText('Phiếu đăng ký')).toBeTruthy();
-    expect(screen.getByText('#A001')).toBeTruthy();
-    expect(api.createBooking).toHaveBeenCalledWith({
-      locationId: 'AIoT000',
-      serviceId: 'Demo_002',
-      customerName: 'Người dùng thử',
-    }, expect.any(AbortSignal));
+    expect(screen.getByText('A001')).toBeTruthy();
+    expect(
+      screen.getByText(
+        '2. Xây Dựng - Đất đai',
+      ),
+    ).toBeTruthy();
+    expect(
+      api.createBooking,
+    ).toHaveBeenCalledWith(
+      {
+        locationId: 'AIoT000',
+        serviceId: 'Demo_002',
+        customerName: 'Người dùng thử',
+        userId: 'zalo-user-123',
+      },
+      expect.any(AbortSignal),
+    );
     expect(JSON.stringify(vi.mocked(api.createBooking).mock.calls[0]?.[0])).not.toContain('phone');
     expect(JSON.stringify(vi.mocked(api.createBooking).mock.calls[0]?.[0])).not.toContain('dateOfBirth');
     expect(JSON.stringify(vi.mocked(api.createBooking).mock.calls[0]?.[0])).not.toContain('bookingDate');
@@ -354,7 +370,15 @@ describe('Zalo App BFF master-data integration', () => {
 
     expect(await screen.findByText('Phiếu đăng ký')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Cập nhật trạng thái' })).toBeNull();
-    expect(api.getBookingStatus).not.toHaveBeenCalled();
+    expect(
+      api.getBookingStatus,
+    ).toHaveBeenCalledWith(
+      {
+        locationId: 'AIoT000',
+        ticketId: 'TICKET_001',
+      },
+      undefined,
+    );
     expect(screen.getByText('2. Xây Dựng - Đất đai')).toBeTruthy();
     expect(screen.getByText('Nguyen Van A')).toBeTruthy();
     expect(screen.queryByText('Số đang phục vụ')).toBeNull();
@@ -415,11 +439,26 @@ describe('Zalo App BFF master-data integration', () => {
     expect(screen.queryByRole('button', { name: 'Cập nhật trạng thái' })).toBeNull();
     expect(screen.getByText('TICKET_001')).toBeTruthy();
     expect(screen.getByText('Nguyen Van A')).toBeTruthy();
-    expect(api.getBookingStatus).not.toHaveBeenCalled();
+    await waitFor(() => {
+    expect(
+      api.getBookingStatus,
+    ).toHaveBeenCalledWith(
+      {
+        locationId: 'AIoT000',
+        ticketId: 'TICKET_001',
+      },
+      undefined,
+      );
+    });
   });
 
-  it('prefills full name and birthday from Zalo user info without overwriting manual input', async () => {
-    let resolvePrefill!: (value: { displayName: string; phoneNumber: string; dateOfBirth: string }) => void;
+  it('prefills the Zalo user identity without overwriting manual input', async () => {
+    let resolvePrefill!: (
+      value: {
+        userId: string;
+        displayName: string;
+      },
+    ) => void;
     zaloUserMock.getZaloUserPrefill.mockReturnValue(new Promise((resolve) => {
       resolvePrefill = resolve;
     }));
@@ -431,7 +470,10 @@ describe('Zalo App BFF master-data integration', () => {
     const fullNameInput = await screen.findByLabelText('Họ và tên') as HTMLInputElement;
     fireEvent.change(fullNameInput, { target: { value: 'Tên nhập tay' } });
 
-    resolvePrefill({ displayName: 'Tên Zalo thật', phoneNumber: '', dateOfBirth: '1990-02-03' });
+    resolvePrefill({
+      userId: 'zalo-user-123',
+      displayName: 'Tên Zalo thật',
+    });
     await waitFor(() => expect(zaloUserMock.getZaloUserPrefill).toHaveBeenCalledTimes(1));
 
     expect(fullNameInput.value).toBe('Tên nhập tay');
@@ -440,8 +482,14 @@ describe('Zalo App BFF master-data integration', () => {
 
   it('prefills the full Zalo name and can request permission from a user action', async () => {
     zaloUserMock.getZaloUserPrefill
-      .mockResolvedValueOnce({ displayName: '', phoneNumber: '', dateOfBirth: '' })
-      .mockResolvedValueOnce({ displayName: 'Tuan Nguyen Dinh', phoneNumber: '', dateOfBirth: '' });
+      .mockResolvedValueOnce({
+        userId: 'zalo-user-123',
+        displayName: '',
+      })
+      .mockResolvedValueOnce({
+        userId: 'zalo-user-123',
+        displayName: 'Tuan Nguyen Dinh',
+      });
     renderApp();
 
     await openBookingMenu();
@@ -449,7 +497,7 @@ describe('Zalo App BFF master-data integration', () => {
     const fullNameInput = await screen.findByLabelText('Họ và tên') as HTMLInputElement;
     expect(fullNameInput.getAttribute('maxLength')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Lấy thông tin từ Zalo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lấy họ tên từ Zalo' }));
 
     await waitFor(() => expect(fullNameInput.value).toBe('Tuan Nguyen Dinh'));
     expect(fullNameInput.value).not.toBe('T');
@@ -458,15 +506,21 @@ describe('Zalo App BFF master-data integration', () => {
 
   it('does not overwrite a manually typed full name after explicit Zalo permission succeeds', async () => {
     zaloUserMock.getZaloUserPrefill
-      .mockResolvedValueOnce({ displayName: '', phoneNumber: '', dateOfBirth: '' })
-      .mockResolvedValueOnce({ displayName: 'Tuan Nguyen Dinh', phoneNumber: '', dateOfBirth: '' });
+      .mockResolvedValueOnce({
+        userId: 'zalo-user-123',
+        displayName: '',
+      })
+      .mockResolvedValueOnce({
+        userId: 'zalo-user-123',
+        displayName: 'Tuan Nguyen Dinh',
+      });
     renderApp();
 
     await openBookingMenu();
     fireEvent.click(screen.getByRole('button', { name: /AIoT Root Organization Demo/ }));
     const fullNameInput = await screen.findByLabelText('Họ và tên') as HTMLInputElement;
     fireEvent.change(fullNameInput, { target: { value: 'Tên nhập tay' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Lấy thông tin từ Zalo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lấy họ tên từ Zalo' }));
 
     await waitFor(() => expect(zaloUserMock.getZaloUserPrefill).toHaveBeenLastCalledWith(true));
     expect(fullNameInput.value).toBe('Tên nhập tay');
@@ -474,14 +528,17 @@ describe('Zalo App BFF master-data integration', () => {
 
   it('keeps manual full-name input available when explicit Zalo user permission is denied', async () => {
     zaloUserMock.getZaloUserPrefill
-      .mockResolvedValueOnce({ displayName: '', phoneNumber: '', dateOfBirth: '' })
+      .mockResolvedValueOnce({
+        userId: 'zalo-user-123',
+        displayName: '',
+      })
       .mockRejectedValueOnce(new Error('permission denied'));
     renderApp();
 
     await openBookingMenu();
     fireEvent.click(screen.getByRole('button', { name: /AIoT Root Organization Demo/ }));
     const fullNameInput = await screen.findByLabelText('Họ và tên') as HTMLInputElement;
-    fireEvent.click(screen.getByRole('button', { name: 'Lấy thông tin từ Zalo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lấy họ tên từ Zalo' }));
 
     expect(await screen.findByText('Chưa thể lấy thông tin từ Zalo. Vui lòng nhập thủ công.')).toBeTruthy();
     fireEvent.change(fullNameInput, { target: { value: 'Người dùng nhập tay' } });
@@ -503,7 +560,7 @@ describe('Zalo App BFF master-data integration', () => {
   });
 
   it('renders manual phone input but keeps it session-only and out of the ticket request', async () => {
-    zaloUserMock.requestZaloPhoneNumber.mockResolvedValue({ phoneNumber: '', requiresServerExchange: true });
+    // zaloUserMock.requestZaloPhoneNumber.mockResolvedValue({ phoneNumber: '', requiresServerExchange: true });
     const api = createApi();
     renderApp(api);
 
@@ -520,7 +577,7 @@ describe('Zalo App BFF master-data integration', () => {
     expect(screen.getByText('+84 971 868 316')).toBeTruthy();
     expect(screen.getByText('Thông tin số điện thoại chỉ được lưu trong phiên hiện tại.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Lấy từ Zalo' })).toBeNull();
-    expect(zaloUserMock.requestZaloPhoneNumber).not.toHaveBeenCalled();
+    // expect(zaloUserMock.requestZaloPhoneNumber).not.toHaveBeenCalled();
     expect(JSON.stringify(vi.mocked(api.createBooking).mock.calls[0]?.[0])).not.toContain('phone');
     const storageDump = Array.from({ length: window.localStorage.length }, (_, index) => {
       const key = window.localStorage.key(index) ?? '';
@@ -530,7 +587,6 @@ describe('Zalo App BFF master-data integration', () => {
   });
 
   it('keeps date of birth hidden because the official ticket API does not accept it', async () => {
-    zaloUserMock.requestZaloPhoneNumber.mockResolvedValue({ phoneNumber: '+84971868316', requiresServerExchange: false });
     renderApp();
 
     await openBookingMenu();
@@ -538,7 +594,6 @@ describe('Zalo App BFF master-data integration', () => {
     await screen.findByLabelText('Họ và tên');
 
     expect(screen.queryByLabelText('Ngày sinh')).toBeNull();
-    expect(zaloUserMock.requestZaloPhoneNumber).not.toHaveBeenCalled();
   });
 
   it('loads contents and procedures from the real read-only APIs', async () => {
@@ -764,7 +819,22 @@ describe('Zalo App BFF master-data integration', () => {
       name: 'Danh sách số thứ tự',
     }),
   ).toBeTruthy();
+  const userTicketPanel =
+    document.querySelector<HTMLElement>(
+      '.queue-user-ticket-panel',
+    );
 
+  expect(userTicketPanel).not.toBeNull();
+
+  expect(
+    userTicketPanel?.textContent,
+  ).toContain('Quầy 1');
+
+  expect(
+    userTicketPanel?.textContent,
+  ).toContain(
+    '2. Xây Dựng - Đất đai',
+  );
   expect(
   screen.getAllByText('Quầy 1').length,
 ).toBeGreaterThanOrEqual(1);
@@ -773,8 +843,8 @@ describe('Zalo App BFF master-data integration', () => {
   expect(screen.queryByText('Quầy 2')).toBeNull();
   expect(screen.queryByText('Thông Tin')).toBeNull();
 
-  expect(screen.getByText('29')).toBeTruthy();
-  expect(screen.getByText('30')).toBeTruthy();
+  expect(screen.getByText('029')).toBeTruthy();
+  expect(screen.getByText('030')).toBeTruthy();
   expect(screen.getByText('A001')).toBeTruthy();
 
   expect(api.getServiceCounters).toHaveBeenCalled();
@@ -784,22 +854,43 @@ describe('Zalo App BFF master-data integration', () => {
   }),
 ).toBeTruthy();
 
+expect(userTicketPanel).not.toBeNull();
+
+expect(
+  userTicketPanel?.textContent,
+).toContain('Quầy 1');
+
+expect(
+  userTicketPanel?.textContent,
+).toContain(
+  '2. Xây Dựng - Đất đai',
+);
+
 expect(
   screen.getAllByText('Quầy 1').length,
 ).toBeGreaterThanOrEqual(1);
 
 expect(
-  screen.getByText('Tư Pháp - Hộ Tịch'),
+  screen.getByText(
+    'Tư Pháp - Hộ Tịch',
+  ),
 ).toBeTruthy();
 
-expect(screen.queryByText('Quầy 2')).toBeNull();
-expect(screen.queryByText('Thông Tin')).toBeNull();
+expect(
+  screen.queryByText('Quầy 2'),
+).toBeNull();
 
-expect(screen.getByText('29')).toBeTruthy();
-expect(screen.getByText('30')).toBeTruthy();
+expect(
+  screen.queryByText('Thông Tin'),
+).toBeNull();
+
+expect(screen.getByText('029')).toBeTruthy();
+expect(screen.getByText('030')).toBeTruthy();
 expect(screen.getByText('A001')).toBeTruthy();
 
-expect(api.getServiceCounters).toHaveBeenCalled();
+expect(
+  api.getServiceCounters,
+).toHaveBeenCalled();
 });
 
   it('shows the current ticket and its status above the queue numbers', async () => {
@@ -914,13 +1005,25 @@ expect(api.getServiceCounters).toHaveBeenCalled();
     }),
   ).toBeTruthy();
 
-  expect(screen.getByText('Số 31')).toBeTruthy();
+    expect(
+      screen.getByText('Số 031'),
+    ).toBeTruthy();
   expect(screen.getByText('Đang gọi')).toBeTruthy();
   expect(screen.getAllByText('Quầy 3').length).toBeGreaterThan(0);
 
-  expect(screen.getByText('29')).toBeTruthy();
-  expect(screen.getByText('30')).toBeTruthy();
-  expect(screen.getByText('31')).toBeTruthy();
+
+
+  expect(
+    screen.getByText('029'),
+  ).toBeTruthy();
+
+  expect(
+    screen.getByText('030'),
+  ).toBeTruthy();
+
+  expect(
+    screen.getByText('031'),
+  ).toBeTruthy();
 
   expect(
     screen.queryByText('Dữ liệu từ /service-counters'),
@@ -928,5 +1031,6 @@ expect(api.getServiceCounters).toHaveBeenCalled();
 
   expect(screen.queryByText('Mã quầy')).toBeNull();
   expect(screen.queryByText('Số bắt đầu')).toBeNull();
+  
 });
 });

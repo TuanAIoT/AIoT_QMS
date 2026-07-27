@@ -221,6 +221,7 @@ describe('qms-api BFF client', () => {
       locationId: 'org-mongo-1',
       serviceId: 'svc-mongo-1',
       customerName: 'Nguyen Van A',
+      userId: 'zalo-user-123',
     }),
   ).resolves.toEqual(
     expect.objectContaining({
@@ -310,6 +311,7 @@ describe('qms-api BFF client', () => {
     organizationId: 'org-mongo-1',
     serviceId: 'svc-mongo-1',
     customerName: 'Nguyen Van A',
+    userId: 'zalo-user-123',
   });
 
   expect(
